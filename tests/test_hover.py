@@ -7,8 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from app.core.models import MATCH_AUTO, Track
@@ -44,16 +44,22 @@ def main() -> int:
     print(f"行1 矩形: {row1.x()},{row1.y()} {row1.width()}x{row1.height()}")
 
     vp = table.viewport()
+
+    def move_to(pos: QPoint) -> None:
+        """离屏环境下 QTest.mouseMove 不一定会送事件，直接构造 MouseMove 更可靠。"""
+        event = QMouseEvent(
+            QEvent.MouseMove, pos, vp.mapToGlobal(pos),
+            Qt.NoButton, Qt.NoButton, Qt.NoModifier,
+        )
+        QApplication.sendEvent(vp, event)
+        QApplication.processEvents()
+
     # 1) 进入第 0 行
-    QTest.mouseMove(vp, QPoint(row0.center().x(), row0.center().y()))
-    QApplication.processEvents()
+    move_to(QPoint(row0.center().x(), row0.center().y()))
     # 2) 挪到第 1 行
-    QTest.mouseMove(vp, QPoint(row1.center().x(), row1.center().y()))
-    QApplication.processEvents()
+    move_to(QPoint(row1.center().x(), row1.center().y()))
     # 3) 挪到表格下方空白处（没有行的地方）
-    below = QPoint(row0.center().x(), vp.height() - 4)
-    QTest.mouseMove(vp, below)
-    QApplication.processEvents()
+    move_to(QPoint(row0.center().x(), vp.height() - 4))
 
     print(f"hover 信号序列: {seen}")
     assert 0 in seen and 1 in seen, "应该能报告行的变化"

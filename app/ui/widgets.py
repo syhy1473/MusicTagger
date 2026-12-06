@@ -5,9 +5,18 @@ from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -257,7 +266,7 @@ class CandidatePopup(QFrame):
         if index is not None:
             self.chosen.emit(int(index))
 
-    def show_for(self, track: Track, global_pos: QPoint) -> None:
+    def show_for(self, track: Track, anchor: QRect) -> None:
         self.head.setText(f"「{track.display_name}」的候选")
         self.hint.setText(
             "点一条即写入歌词与封面"
@@ -279,10 +288,35 @@ class CandidatePopup(QFrame):
             self.list.addItem(item)
         self.list.setFixedHeight(min(190, 34 + 25 * max(1, self.list.count())))
         self.adjustSize()
-        self.move(self._clamp(global_pos + QPoint(24, 14)))
+        self.move(self._place(anchor))
         self.show()
         self.raise_()
         self._close_timer.stop()
+
+    def _place(self, anchor: QRect) -> QPoint:
+        """把弹层放在这一行的**外面**（优先正下方），别压住这一行自己的信息。"""
+        w, h = self.width(), self.height()
+        if anchor.isNull() or not anchor.isValid():
+            return self._clamp(QCursor.pos() + QPoint(24, 14))
+        screen = QApplication.screenAt(anchor.center()) or self.screen()
+        area = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
+
+        gap = 8
+        x = anchor.left() + 24
+        # 水平方向兜住，别跑出屏幕
+        x = min(max(x, area.left() + 4), area.right() - w - 4)
+
+        below = anchor.bottom() + gap
+        above = anchor.top() - gap - h
+        if below + h <= area.bottom():
+            y = below
+        elif above >= area.top():
+            y = above
+        else:
+            # 上下都塞不下（很少见）：退到右侧
+            y = max(area.top() + 4, min(anchor.top(), area.bottom() - h - 4))
+            x = min(anchor.right() + gap, area.right() - w - 4)
+        return QPoint(x, y)
 
     def _clamp(self, pos: QPoint) -> QPoint:
         screen = self.screen()

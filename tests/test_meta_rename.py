@@ -121,7 +121,7 @@ def case_flag() -> None:
     warned = t.warning_list()
     assert warned, "应该至少有一条警告"
     text = " ".join(x[1] for x in warned)
-    assert "反了" in text, text
+    assert "时长" in text, text
     print(f"  警告: {text[:60]}…")
 
     t2 = Track(path=WORK / "z2.mp3", title="晴天", artist="周杰伦", duration=269.0)
@@ -129,8 +129,8 @@ def case_flag() -> None:
     t2.match_note = "没有足够相近的结果"
     t2.duration_mismatch = False
     text2 = " ".join(x[1] for x in t2.warning_list())
-    assert "反了" not in text2, text2
-    print("  正常无结果时不提「反了」")
+    assert "正反两种" not in text2, text2
+    print("  正常无结果时不提时长对不上")
 
 
 def main() -> int:

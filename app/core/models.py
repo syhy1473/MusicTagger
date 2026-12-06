@@ -92,7 +92,9 @@ class Track:
     chosen: Optional[Any] = None                          # Optional[SongHit]
     match_note: str = ""
     meta_from_file: bool = False   # 歌名/歌手是否来自文件名猜测
-    # 搜到了结果，但没有一条时长对得上（多半是歌名歌手反了），界面上闪一闪提醒
+    # 歌名和歌手对调之后才搜到对得上的结果（说明原标签很可能是反的）
+    swapped_order: bool = False
+    # 搜到了结果，但没有一条时长对得上，界面上闪一闪提醒
     duration_mismatch: bool = False
     # 处理状态
     status: str = "待处理"
@@ -229,7 +231,12 @@ class Track:
 
         if self.meta_from_file:
             items.append(
-                ("warn", "歌名/歌手是从文件名猜出来的，标签里原本没有。如果猜反了，点详情区的 ⇄ 互换。")
+                ("warn", "歌名/歌手是从文件名猜出来的，标签里原本没有。匹配时会自动正反两种顺序各试一次。")
+            )
+
+        if self.swapped_order:
+            items.append(
+                ("warn", "这次是按「歌名/歌手对调」搜到的，说明原来的标签很可能是反的。")
             )
 
         if self.format_note:
@@ -251,8 +258,8 @@ class Track:
                     (
                         "error",
                         f"搜到了结果，但没有一条时长对得上（{detail}）。"
-                        "最常见的原因是歌名和歌手读取时反了 —— "
-                        "点详情区的 ⇄ 互换再匹配一次。",
+                        "正反两种歌名歌手顺序都试过了，可能是现场版、翻唱或试听片段；"
+                        "也可以自己改一下歌名再匹配。",
                     )
                 )
             else:
@@ -263,7 +270,7 @@ class Track:
                 (
                     "warn",
                     "这次搜到的结果时长都对不上，已全部排除。"
-                    "如果歌名和歌手是反的，点详情区的 ⇄ 互换再匹配。",
+                    "正反两种歌名歌手顺序都试过了，可能只是别的版本（现场、翻唱、试听）。",
                 )
             )
 

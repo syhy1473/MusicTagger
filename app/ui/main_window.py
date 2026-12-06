@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QPoint, QTimer, QUrl, Qt
+from PySide6.QtCore import QPoint, QRect, QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -956,7 +956,7 @@ class MainWindow(QMainWindow):
             if track.error:
                 tip.append(track.error)
             if track.duration_mismatch:
-                tip.append("搜到的结果时长全都对不上，多半是歌名和歌手反了，点 ⇄ 互换再匹配")
+                tip.append("搜到的结果时长全都对不上（正反两种顺序都试过了），可能是别的版本（现场、翻唱、试听）")
             title_item.setToolTip("\n".join(tip))
             title_item.setData(Qt.UserRole + 1, title_normal)
             title_item.setForeground(QColor(flash or title_normal))
@@ -971,7 +971,7 @@ class MainWindow(QMainWindow):
             )
             artist_item = QTableWidgetItem(track.artist or "—")
             if track.duration_mismatch:
-                artist_item.setToolTip("搜到的结果时长全都对不上，多半是歌名和歌手反了，点 ⇄ 互换再匹配")
+                artist_item.setToolTip("搜到的结果时长全都对不上（正反两种顺序都试过了），可能是别的版本")
             elif track.meta_from_file:
                 artist_item.setToolTip("取自文件名，请确认")
             artist_item.setData(Qt.UserRole + 1, artist_normal)
@@ -1184,7 +1184,14 @@ class MainWindow(QMainWindow):
         if not track.candidates:
             return
         self._popup_row = row
-        self.popup.show_for(track, QCursor.pos())
+        # 弹层挂在这一行的外面（下方优先），不要压住这一行自己的信息
+        local = self.table.row_rect(row)
+        if local.isValid():
+            top_left = self.table.viewport().mapToGlobal(local.topLeft())
+            anchor = QRect(top_left, local.size())
+        else:
+            anchor = QRect(QCursor.pos(), QCursor.pos())
+        self.popup.show_for(track, anchor)
         self._popup_watch.start()
 
     def _hide_popup(self) -> None:
@@ -1370,7 +1377,7 @@ class MainWindow(QMainWindow):
         if flipped:
             self._start_flash()
             self._say(
-                f"{flipped} 首歌搜到的结果时长全对不上，歌名和歌手可能反了（已闪动标出）"
+                f"{flipped} 首歌搜到的结果时长全对不上（正反顺序都试过了，多半是别的版本），已闪动标出"
             )
         else:
             self._say("把鼠标移到某首歌上，点候选里的任意一条即可写入")

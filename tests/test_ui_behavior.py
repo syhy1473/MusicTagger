@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["FULLMUSIC_DATA_DIR"] = str(ROOT / ".tmp" / "flash_data")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -22,6 +22,24 @@ from app.ui.widgets import COL_ARTIST, COL_TITLE, COL_WARN
 def hit(title: str, artist: str) -> SongHit:
     return SongHit(title=title, artist=artist, album="", duration=268.0,
                    artwork="", platform="qq", plugin="qq")
+
+
+def case_popup_placement(win) -> None:
+    """弹层要挂在这一行的外面，不能压住这一行。"""
+    win._popup_row = 0
+    win._show_popup()
+    QApplication.processEvents()
+    rect = win.table.row_rect(0)
+    top_left = win.table.viewport().mapToGlobal(rect.topLeft())
+    row = QRect(top_left, rect.size())
+    geo = win.popup.geometry()
+    assert win.popup.isVisible(), "应该有弹层"
+    assert not geo.intersects(row), (
+        f"弹层不能压住这一行：弹层 {geo} / 行 {row}"
+    )
+    print(f"  弹层 {geo.x()},{geo.y()} {geo.width()}x{geo.height()} "
+          f"在行的下方（行底 {row.bottom()}）")
+    win._hide_popup()
 
 
 def main() -> int:
@@ -128,11 +146,13 @@ def main() -> int:
     assert final in {"#dbe3f0", "#8b98ab", "#e2b64e"}, final
 
     item = win.table.item(1, COL_TITLE)
-    assert "反了" in (item.toolTip() or ""), item.toolTip()
+    assert "时长" in (item.toolTip() or ""), item.toolTip()
 
     # 正常那行不该闪
     assert win._flash_color(normal) == ""
     print("正常行不闪烁 OK")
+
+    case_popup_placement(win)
 
     win.close()
     print("\n== 弹层范围 / 闪烁 / 警告列 全部通过 ==")

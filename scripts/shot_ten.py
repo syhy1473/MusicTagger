@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["FULLMUSIC_DATA_DIR"] = str(ROOT / ".tmp" / "shot_data")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication
 
 from app.core.models import MATCH_AUTO, MATCH_DONE, MATCH_NEED, Track
@@ -76,9 +76,11 @@ def main() -> int:
     win._flash_on = False
     win._repaint_flash()
 
-    # 弹层
+    # 弹层（挂在这一行的下方，不压住行本身）
     win._popup_row = 1
-    win.popup.show_for(b, QPoint(700, 300))
+    local = win.table.row_rect(1)
+    tl = win.table.viewport().mapToGlobal(local.topLeft())
+    win.popup.show_for(b, QRect(tl, local.size()))
     app.processEvents()
     win.popup.grab().save(str(OUT / "popup.png"))
     print("弹层可见:", win.popup.isVisible(), win.popup.size())

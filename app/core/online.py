@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -171,6 +172,129 @@ def duration_reject(local: float, remote: float, tolerance: float = DURATION_REJ
     if local <= 0 or remote <= 0:
         return False
     return abs(local - remote) > effective_tolerance(local, tolerance)
+
+
+def rank_hits(
+    hits: Sequence[SongHit],
+    title: str,
+    artist: str,
+    local_duration: float = 0.0,
+    tolerance: float = DURATION_REJECT,
+    limit: int = 5,
+    threshold: float = 0.30,
+) -> Tuple[List[SongHit], float, int]:
+    """按时长过滤 + 匹配度排序 + 去重。返回 (保留的候选, 最高分, 被时长挡掉几条)。"""
+    pool = [h for h in hits if not duration_reject(local_duration, h.duration, tolerance)]
+    dropped = len(hits) - len(pool)
+    scored = sorted(
+        pool,
+        key=lambda h: score_hit(h, title, artist, local_duration),
+        reverse=True,
+    )
+    kept: List[SongHit] = []
+    seen = set()
+    for hit in scored:
+        score = score_hit(hit, title, artist, local_duration)
+        if score < threshold:
+            continue
+        key = ((hit.title or "").strip().lower(), (hit.artist or "").strip().lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(hit)
+        if len(kept) >= limit:
+            break
+    best = score_hit(kept[0], title, artist, local_duration) if kept else 0.0
+    return kept, best, dropped
+
+
+@dataclass
+class BothOrderResult:
+    """歌名/歌手正序与反序各匹配一次之后的结果。"""
+
+    hits: List[SongHit] = field(default_factory=list)
+    swapped: bool = False          # 最终采用的是「反序」那一次
+    forward_best: float = 0.0
+    reverse_best: float = 0.0
+    forward_hits: int = 0
+    reverse_hits: int = 0
+    raw_hits: int = 0              # 两次合起来搜到多少条（去重前）
+    dropped: int = 0               # 被时长挡掉多少条
+
+    @property
+    def any_hits(self) -> bool:
+        return bool(self.hits)
+
+
+def search_both_orders(
+    service: "LyricService",
+    title: str,
+    artist: str,
+    local_duration: float = 0.0,
+    enabled: Optional[Sequence[str]] = None,
+    tolerance: float = DURATION_REJECT,
+    limit: int = 5,
+    threshold: float = 0.30,
+    per_plugin: int = 6,
+) -> BothOrderResult:
+    """歌名和歌手有可能被读反，两种顺序**同时**搜一遍，谁对得上用谁。
+
+    为什么敢这么做：反序搜出来的结果如果歌名歌手和「反序」对得上，
+    时长又和本地文件吻合，那基本可以确定原本的标签是反的。
+    所以「尽量采纳音乐（音源）的结果」在这里就是：不用猜，让两次结果自己说话。
+    """
+    title = (title or "").strip()
+    artist = (artist or "").strip()
+    result = BothOrderResult()
+
+    if not title:
+        return result
+    if not artist or artist.lower() == title.lower():
+        hits = service.search_all(title, enabled, per_plugin=per_plugin)
+        kept, best, dropped = rank_hits(hits, title, artist, local_duration, tolerance, limit, threshold)
+        result.hits = kept
+        result.forward_best = best
+        result.forward_hits = len(kept)
+        result.raw_hits = len(hits)
+        result.dropped = dropped
+        return result
+
+    keywords = {"forward": f"{title} {artist}", "reverse": f"{artist} {title}"}
+    found: Dict[str, List[SongHit]] = {"forward": [], "reverse": []}
+
+    # 两个顺序同时发出去；桥接进程本身是串行的，但两边互不等待，总耗时基本只比单次多一点
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            key: pool.submit(service.search_all, keyword, enabled, per_plugin)
+            for key, keyword in keywords.items()
+        }
+        for key, future in futures.items():
+            try:
+                found[key] = list(future.result() or [])
+            except Exception:
+                found[key] = []
+
+    forward, forward_best, forward_dropped = rank_hits(
+        found["forward"], title, artist, local_duration, tolerance, limit, threshold
+    )
+    reverse, reverse_best, reverse_dropped = rank_hits(
+        found["reverse"], artist, title, local_duration, tolerance, limit, threshold
+    )
+
+    result.forward_best = forward_best
+    result.reverse_best = reverse_best
+    result.forward_hits = len(forward)
+    result.reverse_hits = len(reverse)
+    result.raw_hits = len(found["forward"]) + len(found["reverse"])
+
+    if reverse_best > forward_best or (not forward and reverse):
+        result.hits = reverse
+        result.swapped = True
+    else:
+        result.hits = forward
+    # 两种顺序里被时长挡掉的合起来报，界面上的「已排除 N 条」才是真实工作量
+    result.dropped = forward_dropped + reverse_dropped
+    return result
 
 
 class LyricService:

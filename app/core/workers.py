@@ -235,7 +235,7 @@ class BatchMatchWorker(QThread):
         self._cancel.set()
 
     def run(self) -> None:
-        from .online import duration_reject, score_hit
+        from .online import search_both_orders
 
         ok = empty = 0
         total = len(self._tracks)
@@ -245,42 +245,30 @@ class BatchMatchWorker(QThread):
             note = ""
             hits: list = []
             track.duration_mismatch = False
+            track.swapped_order = False
             try:
                 if track.needs_manual:
                     note = "缺歌名或歌手"
                 else:
-                    keyword = f"{track.title_for_search} {track.artist}".strip()
-                    raw_hits = self._service.search_all(keyword, self._enabled, per_plugin=6)
-                    if not raw_hits and track.artist:
-                        raw_hits = self._service.search_all(
-                            track.title_for_search, self._enabled, per_plugin=6
-                        )
-                    # 时长差太多的直接丢掉：几分钟的歌不会被一分钟的结果顶掉
-                    local = track.duration
-                    pool = [
-                        h for h in raw_hits
-                        if not duration_reject(local, h.duration, self._tolerance)
-                    ]
-                    dropped = len(raw_hits) - len(pool)
-                    # 按匹配度排序，同时按 歌名+歌手 去重
-                    scored = sorted(
-                        pool,
-                        key=lambda h: score_hit(h, track.title_for_search, track.artist, local),
-                        reverse=True,
+                    # 歌名歌手有可能被读反了，两种顺序一起搜，谁对得上用谁
+                    result = search_both_orders(
+                        self._service,
+                        track.title_for_search,
+                        track.artist,
+                        local_duration=track.duration,
+                        enabled=self._enabled,
+                        tolerance=self._tolerance,
+                        limit=self._limit,
+                        threshold=0.30,
                     )
-                    seen = set()
-                    for hit in scored:
-                        if score_hit(hit, track.title_for_search, track.artist, local) < 0.30:
-                            continue
-                        key = (hit.title.strip().lower(), hit.artist.strip().lower())
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        hits.append(hit)
-                        if len(hits) >= self._limit:
-                            break
+                    hits = result.hits
+                    track.swapped_order = result.swapped
+                    raw_hits = result.raw_hits
+                    dropped = result.dropped
                     if hits:
                         note = hits[0].display
+                        if result.swapped:
+                            note += "（歌名歌手按反序也搜到了，已自动采用）"
                         if dropped:
                             note += f"（按时长排除 {dropped} 条）"
                     else:
@@ -289,8 +277,8 @@ class BatchMatchWorker(QThread):
                             if dropped
                             else "没有足够相近的结果"
                         )
-                    # 有搜索结果但全被时长挡掉：多半是歌名歌手读反了，界面上要闪一下提醒
-                    track.duration_mismatch = bool(raw_hits and dropped and not hits)
+                    # 正反两种顺序都试过还是没有时长对得上的，提醒可能是别的版本
+                    track.duration_mismatch = bool(not hits and raw_hits and dropped)
             except Exception as exc:
                 note = f"{type(exc).__name__}: {exc}"
             track.candidates = list(hits)
