@@ -496,10 +496,27 @@ class MainWindow(QMainWindow):
         self.cover_keep.setChecked(True)
         layout.addWidget(self.cover_keep)
 
-        hint = QLabel("悬停某行可查看候选，点一条即写入")
-        hint.setObjectName("StatusText")
-        layout.addWidget(hint)
+        self._tb_hint = QLabel("悬停某行可查看候选，点一条即写入")
+        self._tb_hint.setObjectName("StatusText")
+        layout.addWidget(self._tb_hint)
+        self._toolbar = bar
         return bar
+
+    def resizeEvent(self, event) -> None:
+        """窗口变窄时按优先级收起工具栏上的次要控件，别让它挤出边界。"""
+        super().resizeEvent(event)
+        width = self.width()
+        hint = getattr(self, "_tb_hint", None)
+        if hint is not None:
+            hint.setVisible(width >= 1240)
+        narrow = width < 1120
+        for name in ("btn_invert", "btn_none"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setVisible(not narrow)
+        edit = getattr(self, "filter_edit", None)
+        if edit is not None:
+            edit.setFixedWidth(240 if width >= 1240 else 150)
 
     # ---------------------------------------------------------------- 表格
     def _build_table(self) -> QWidget:
