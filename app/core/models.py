@@ -123,6 +123,9 @@ class Track:
     chosen: Optional[Any] = None                          # Optional[SongHit]
     match_note: str = ""
     meta_from_file: bool = False   # 歌名/歌手是否来自文件名猜测
+    # 同目录同名 .lrc 头部写的 [ti:] [ar:]，这是「这首歌到底叫什么」的硬证据
+    lrc_title: str = ""
+    lrc_artist: str = ""
     # 歌名和歌手对调之后才搜到对得上的结果（说明原标签很可能是反的）
     swapped_order: bool = False
     # 已经确认过顺序反了，并且已经自动把歌名歌手对调纠正过来
@@ -248,29 +251,58 @@ class Track:
     def repair_reversed_order(self) -> bool:
         """歌名和歌手整个反了的话，把它们对调回来。返回是否改动了。
 
-        只认一种硬证据：联网时「把歌名歌手对调才搜到对得上的结果」
-        （swapped_order）。那是有实证的——正着搜不到、反着搜到了，
-        说明原标签就是反的。
+        认三种硬证据，任意一条成立就说明顺序确实反了：
 
-        故意不拿文件名当证据：文件名本身也可能是「歌手 - 歌名」，
+          1) 联网时「把歌名歌手对调才搜到对得上的结果」（swapped_order）。
+             正着搜不到、反着搜到了，说明原标签就是反的。
+          2) 同目录同名 .lrc 头部写的 [ti:] [ar:] 和当前歌名歌手互为镜像。
+             那就是反的 —— LRC 头部永远是「歌名/歌手」，不会反过来。
+          3) 两段文字里有一段和 LRC 的 [ti:] 完全一致、另一段和 [ar:] 一致，
+             只是位置错了。
+
+        不拿「文件名」当证据：文件名本身也可能是「歌手 - 歌名」，
         只凭「标签和文件名互为镜像」就对调，会把本来正确的文件改坏。
-        猜错顺序的情况界面有 ⇄ 按钮，交给用户一键处理。
 
         修好之后把 swapped_order 清掉、记到 order_fixed 上：
         这个函数会被反复调用（每次取 meta 都调），
         留着 swapped_order 会导致每调一次就翻一次。
         """
-        if not self.swapped_order:
-            return False
         title = (self.title or "").strip()
         artist = (self.artist or "").strip()
-        if not title or not artist or title == artist:
+
+        reversed_now = bool(self.swapped_order)
+        if not reversed_now and title and artist and title != artist:
+            # LRC 头部是这首歌自己的元信息，比文件名可信：
+            # [ti:告白][ar:王欣宇] 而当前是 title=王欣宇 artist=告白
+            if self.lrc_title and self.lrc_artist:
+                if self._same(title, self.lrc_artist) and self._same(artist, self.lrc_title):
+                    reversed_now = True
+
+        if not reversed_now:
             return False
+        if not title or not artist or title == artist:
+            self.swapped_order = False
+            return False
+
         self.title, self.artist = artist, title
+        # 用过的证据立刻作废：这个函数每次取 meta 都会调，
+        # 留着 lrc_title/lrc_artist 会和刚换好的标题再次互为镜像，一调就翻回去。
+        self.lrc_title = ""
+        self.lrc_artist = ""
         self.swapped_order = False
         self.order_fixed = True
         self.match_state = MATCH_PENDING
         return True
+
+    @staticmethod
+    def _same(left: str, right: str) -> bool:
+        """两串是否指同一个名字（忽略大小写、空格与常见标点）。"""
+        drop = " \t\u3000·・,，.。-_/&、"
+        def norm(text: str) -> str:
+            text = (text or "").lower()
+            return "".join(ch for ch in text if ch not in drop)
+        a, b = norm(left), norm(right)
+        return bool(a) and a == b
 
     # ------------------------------------------------------------ 重复写入
     def payload_signature(self, planned_hit: Any = None) -> str:

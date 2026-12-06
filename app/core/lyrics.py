@@ -65,6 +65,28 @@ def _unescape_newlines(text: str) -> str:
     return text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
 
 
+_META_FIELD = re.compile(r"^\[(ti|ar|al):(.*?)\]\s*$", re.IGNORECASE)
+
+
+def parse_lrc_meta(text: str) -> dict:
+    """从 LRC 头部取 [ti:] [ar:] [al:]，取不到就留空。
+
+    这是很有力的一条证据：同目录同名的 .lrc 一定是配这一首歌的，
+    里面写的歌名歌手比文件名里的顺序可信得多 ——
+    文件名可能被写成「歌手 - 歌名」，LRC 头部却总是「[ti:歌名][ar:歌手]」。
+    """
+    found = {"title": "", "artist": "", "album": ""}
+    for line in (text or "").splitlines()[:40]:
+        match = _META_FIELD.match(line.strip())
+        if not match:
+            continue
+        key = {"ti": "title", "ar": "artist", "al": "album"}[match.group(1).lower()]
+        value = match.group(2).strip()
+        if value and not found[key]:
+            found[key] = value
+    return found
+
+
 def parse_lrc(text: str) -> Tuple[List[Tuple[int, str]], List[str]]:
     """解析 LRC。
 

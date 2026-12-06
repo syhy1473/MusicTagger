@@ -11,6 +11,7 @@ import shutil
 from .lyrics import (
     is_lrc,
     iter_lyric_candidates,
+    parse_lrc_meta,
     read_lyric_file,
     tidy_lyrics,
 )
@@ -73,15 +74,22 @@ def chosen_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
 def resolve_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
     """最终要写进标签的歌名与歌手。
 
-    在 chosen_meta 之上再加两层兜底：
+    在 chosen_meta 之上再加三层兜底：
       1) 已经确认「歌名歌手反了」的，先就地纠正，免得反着写回文件
          （网上很多资源把歌名歌手写反了，照抄写回去播放器里就是反的）；
-      2) 候选没有、标签也没有时，从文件名里猜一次，
+      2) 标签和文件名都没有时，用同目录同名 .lrc 头部的 [ti:] [ar:]；
+      3) 还是空的话，从文件名里猜一次，
          否则写进去是空的，音乐软件里就显示「未知歌手」。
     """
     # 顺序反了的，先就地纠正，免得反着写回文件
     track.repair_reversed_order()
     title, artist = chosen_meta(track)
+    if title and artist:
+        return title, artist
+    if not (title and artist):
+        # .lrc 头部的元信息是配这首歌的，比文件名靠谱
+        title = title or (track.lrc_title or "").strip() or None
+        artist = artist or (track.lrc_artist or "").strip() or None
     if title and artist:
         return title, artist
     guess_title, guess_artist = guess_from_filename(track.path)
@@ -134,13 +142,25 @@ def load_tracks(paths: Iterable[Path], progress: Optional[Callable[[int, int], N
 
 
 def attach_local_lyrics(track: Track, mode: str = "auto") -> bool:
-    """给单曲挂上同目录同名歌词文件。"""
+    """给单曲挂上同目录同名歌词文件。
+
+    顺手把 LRC 头部的 [ti:] [ar:] 记到 track 上 —— 同名歌词一定是配这首歌的，
+    里面写的歌名歌手比文件名可靠：文件名可能是「歌手 - 歌名」，LRC 头部则总是
+    「[ti:歌名][ar:歌手]」。写入标签时会拿它核对顺序，倒了的就对调回来。
+    """
     for candidate in iter_lyric_candidates(track.path.parent, track.path.stem):
         try:
             text = read_lyric_file(candidate)
         except OSError as exc:
             track.error = f"读取歌词失败：{exc}"
             return False
+        meta = parse_lrc_meta(text)
+        if meta["title"]:
+            track.lrc_title = meta["title"]
+        if meta["artist"]:
+            track.lrc_artist = meta["artist"]
+        # 立刻用 LRC 头部核对一次顺序，别等写入时才发现是反的
+        track.repair_reversed_order()
         text = tidy_lyrics(text, mode)
         if not text:
             continue
