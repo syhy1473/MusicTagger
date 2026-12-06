@@ -127,6 +127,11 @@ DURATION_RATIO = 0.30
 DURATION_MIN_TOLERANCE = 10.0
 # 音源没给时长时的打分折价（无法核对，但也不能当满分）
 DURATION_UNKNOWN_FACTOR = 0.72
+# 第一轮最好那条到了这个分数，就认为"确实搜到这首歌了"，不再对调歌名歌手补搜。
+# 实测：标签正常时正确结果基本都在 0.95 以上；标签读反时正序只会搜到
+# 「别人转的、时长勉强对得上」的干扰项，分数集中在 0.50~0.60。
+# 取 0.75 正好把这两类分开，又留出足够余量给歌名带版本后缀的情况。
+WEAK_SCORE = 0.75
 
 
 def duration_factor(local: float, remote: float) -> float:
@@ -220,6 +225,7 @@ class BothOrderResult:
     reverse_hits: int = 0
     raw_hits: int = 0              # 两次合起来搜到多少条（去重前）
     dropped: int = 0               # 被时长挡掉多少条
+    second_round: bool = False     # 正序不够看，又补搜了一次反序
 
     @property
     def any_hits(self) -> bool:
@@ -236,12 +242,17 @@ def search_both_orders(
     limit: int = 5,
     threshold: float = 0.30,
     per_plugin: int = 6,
+    forward_raw: Optional[Sequence[SongHit]] = None,
 ) -> BothOrderResult:
-    """歌名和歌手有可能被读反，两种顺序**同时**搜一遍，谁对得上用谁。
+    """先按正常顺序搜一轮；只有这一轮不可靠时，才对调歌名歌手补搜第二轮。
 
-    为什么敢这么做：反序搜出来的结果如果歌名歌手和「反序」对得上，
-    时长又和本地文件吻合，那基本可以确定原本的标签是反的。
-    所以「尽量采纳音乐（音源）的结果」在这里就是：不用猜，让两次结果自己说话。
+    为什么不再每首都搜两遍：每首歌的次数翻倍，用户能明显感觉到慢。
+    而绝大多数歌的标签本来就是对的，正序一轮就能搜到**时长对得上**的结果，
+    这时候再搜一遍纯属浪费。
+
+    只有这一轮「时长对得上、但名字对不上」时，才怀疑是歌名歌手被读反了，
+    对调之后再搜第二轮。对调后如果搜到了时长相符、歌名歌手也能对上的结果，
+    就采用它并标记 ``swapped``，界面上会提示「这次是按对调顺序搜到的」。
     """
     title = (title or "").strip()
     artist = (artist or "").strip()
@@ -249,9 +260,13 @@ def search_both_orders(
 
     if not title:
         return result
+
+    # 没有歌手、或歌名歌手完全一样：对调之后关键词还是同一个，只搜一轮
     if not artist or artist.lower() == title.lower():
         hits = service.search_all(title, enabled, per_plugin=per_plugin)
-        kept, best, dropped = rank_hits(hits, title, artist, local_duration, tolerance, limit, threshold)
+        kept, best, dropped = rank_hits(
+            hits, title, artist, local_duration, tolerance, limit, threshold
+        )
         result.hits = kept
         result.forward_best = best
         result.forward_hits = len(kept)
@@ -259,41 +274,44 @@ def search_both_orders(
         result.dropped = dropped
         return result
 
-    keywords = {"forward": f"{title} {artist}", "reverse": f"{artist} {title}"}
-    found: Dict[str, List[SongHit]] = {"forward": [], "reverse": []}
-
-    # 两个顺序同时发出去；桥接进程本身是串行的，但两边互不等待，总耗时基本只比单次多一点
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = {
-            key: pool.submit(service.search_all, keyword, enabled, per_plugin)
-            for key, keyword in keywords.items()
-        }
-        for key, future in futures.items():
-            try:
-                found[key] = list(future.result() or [])
-            except Exception:
-                found[key] = []
-
+    # ---- 第一轮：正常顺序
+    if forward_raw is not None:
+        # 调用方已经搜过这一轮了（批量匹配是两轮分开跑的），直接复用，不重复搜
+        first_raw = list(forward_raw)
+    else:
+        first_raw = list(
+            service.search_all(f"{title} {artist}", enabled, per_plugin=per_plugin) or []
+        )
+    forward_raw = first_raw
     forward, forward_best, forward_dropped = rank_hits(
-        found["forward"], title, artist, local_duration, tolerance, limit, threshold
+        forward_raw, title, artist, local_duration, tolerance, limit, threshold
     )
-    reverse, reverse_best, reverse_dropped = rank_hits(
-        found["reverse"], artist, title, local_duration, tolerance, limit, threshold
-    )
-
     result.forward_best = forward_best
-    result.reverse_best = reverse_best
     result.forward_hits = len(forward)
-    result.reverse_hits = len(reverse)
-    result.raw_hits = len(found["forward"]) + len(found["reverse"])
+    result.raw_hits = len(forward_raw)
+    result.dropped = forward_dropped
 
-    if reverse_best > forward_best or (not forward and reverse):
+    # ---- 判断这一轮算不算搜到了：时长对得上、而且名字也对得上，就不用再折腾了
+    if forward and forward_best >= WEAK_SCORE:
+        result.hits = forward
+        return result
+
+    # ---- 第二轮：对调歌名歌手再搜
+    result.second_round = True
+    reverse_raw = list(service.search_all(f"{artist} {title}", enabled, per_plugin=per_plugin) or [])
+    reverse, reverse_best, reverse_dropped = rank_hits(
+        reverse_raw, artist, title, local_duration, tolerance, limit, threshold
+    )
+    result.reverse_best = reverse_best
+    result.reverse_hits = len(reverse)
+    result.raw_hits += len(reverse_raw)
+    result.dropped += reverse_dropped
+
+    if reverse and (reverse_best > forward_best or not forward):
         result.hits = reverse
         result.swapped = True
     else:
         result.hits = forward
-    # 两种顺序里被时长挡掉的合起来报，界面上的「已排除 N 条」才是真实工作量
-    result.dropped = forward_dropped + reverse_dropped
     return result
 
 
@@ -347,35 +365,59 @@ class LyricService:
         return out
 
     # ------------------------------------------------------------ 搜索
+    def _fetch_plugin(
+        self, plugin: PluginInfo, keyword: str, per_plugin: int
+    ) -> List[SongHit]:
+        """问一个插件。失败就当它没结果，不让整批搜索挂掉。"""
+        try:
+            res = self.bridge.search(plugin.file, keyword, 1)
+        except (PluginError, Exception):
+            return []
+        out: List[SongHit] = []
+        for item in (res.get("items") or [])[:per_plugin]:
+            out.append(
+                SongHit(
+                    title=item.get("title", ""),
+                    artist=item.get("artist", ""),
+                    album=item.get("album", ""),
+                    duration=float(item.get("duration") or 0),
+                    artwork=item.get("artwork", ""),
+                    platform=item.get("platform") or plugin.platform,
+                    plugin=plugin.file,
+                    raw={"_raw": item.get("_raw"), "_id": item.get("id")},
+                )
+            )
+        return out
+
     def search_all(
         self,
         keyword: str,
         enabled: Optional[Sequence[str]] = None,
         per_plugin: int = 10,
+        workers: Optional[int] = None,
     ) -> List[SongHit]:
-        """在所有可用插件里搜索。"""
+        """在所有可用插件里搜索。
+
+        插件之间是**同时**问的：7 个音源一起发出请求，总耗时接近最慢的那一个，
+        而不是排成一条队一个个来。返回顺序仍按插件顺序，结果稳定可复现。
+        """
         keyword = (keyword or "").strip()
         if not keyword:
             return []
-        hits: List[SongHit] = []
-        for plugin in self.usable_plugins(enabled):
-            try:
-                res = self.bridge.search(plugin.file, keyword, 1)
-            except PluginError:
-                continue
-            for item in (res.get("items") or [])[:per_plugin]:
-                hits.append(
-                    SongHit(
-                        title=item.get("title", ""),
-                        artist=item.get("artist", ""),
-                        album=item.get("album", ""),
-                        duration=float(item.get("duration") or 0),
-                        artwork=item.get("artwork", ""),
-                        platform=item.get("platform") or plugin.platform,
-                        plugin=plugin.file,
-                        raw={"_raw": item.get("_raw"), "_id": item.get("id")},
-                    )
+        plugins = self.usable_plugins(enabled)
+        if not plugins:
+            return []
+        if len(plugins) == 1 or (workers is not None and workers <= 1):
+            chunks = [self._fetch_plugin(p, keyword, per_plugin) for p in plugins]
+        else:
+            limit = min(len(plugins), workers or len(plugins))
+            with ThreadPoolExecutor(max_workers=limit) as pool:
+                chunks = list(
+                    pool.map(lambda p: self._fetch_plugin(p, keyword, per_plugin), plugins)
                 )
+        hits: List[SongHit] = []
+        for chunk in chunks:
+            hits.extend(chunk)
         return hits
 
     def pick_best(

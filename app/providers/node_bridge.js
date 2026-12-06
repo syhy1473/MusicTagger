@@ -207,7 +207,29 @@ async function handle(req) {
   return await fn(req);
 }
 
-let chain = Promise.resolve();
+// 并发闸门：请求不再排成一条链（那样多个音源只能一个一个搜），
+// 但也不能无限并发，否则几十个请求同时打到各家接口容易被限流。
+// 8 路并行足够让 7 个插件同时跑，又留一点余量。
+const MAX_IN_FLIGHT = 8;
+let inFlight = 0;
+const waiting = [];
+
+function acquire() {
+  if (inFlight < MAX_IN_FLIGHT) {
+    inFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => waiting.push(resolve));
+}
+
+function release() {
+  const next = waiting.shift();
+  if (next) {
+    next();  // 名额直接转手，inFlight 不变
+  } else {
+    inFlight -= 1;
+  }
+}
 
 function reply(payload) {
   rawWrite(JSON.stringify(payload) + "\n");
@@ -225,7 +247,9 @@ rl.on("line", (line) => {
     reply({ id: null, ok: false, error: "请求不是合法 JSON" });
     return;
   }
-  chain = chain.then(async () => {
+  // 不排队，立刻并发处理；回包靠 id 对应，顺序不影响
+  (async () => {
+    await acquire();
     try {
       const data = await handle(req);
       reply({ id: req.id, ok: true, data });
@@ -236,8 +260,10 @@ rl.on("line", (line) => {
         error: String((e && e.message) || e),
         kind: (e && e.constructor && e.constructor.name) || "Error",
       });
+    } finally {
+      release();
     }
-  });
+  })();
 });
 
 rl.on("close", () => process.exit(0));

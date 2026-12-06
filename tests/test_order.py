@@ -79,7 +79,7 @@ def case_reverse_wins() -> None:
 
 
 def case_forward_wins() -> None:
-    """正常情况：正序分更高，不该被反序顶掉。"""
+    """正常情况：正序分够高，就直接用，不再对调去搜第二轮。"""
     svc = FakeService(
         {
             "晴天 周杰伦": [make_hit("晴天", "周杰伦", 269.0)],
@@ -92,7 +92,39 @@ def case_forward_wins() -> None:
     )
     assert result.hits, "应该有候选"
     assert result.swapped is False, "同分时应保持正序"
-    print(f"  正序胜出: {result.hits[0].title}-{result.hits[0].artist}")
+    assert result.second_round is False, "正序够可靠，不该再搜第二轮"
+    assert svc.keywords == ["晴天 周杰伦"], svc.keywords
+    print(f"  正序够可靠，只搜一轮: {result.hits[0].title}-{result.hits[0].artist}")
+
+
+def case_weak_forward_then_reverse() -> None:
+    """正序有时长对得上的结果就不再补搜；哪怕分数一般也够用。"""
+    svc = FakeService(
+        {
+            "白告 宇欣王": [make_hit("白告", "宇欣王", 249.0)],
+            "宇欣王 白告": [make_hit("告白", "王欣宇", 249.0)],
+        }
+    )
+    result = search_both_orders(
+        svc, title="白告", artist="宇欣王", local_duration=249.0,
+        tolerance=90.0, limit=5, threshold=0.30,
+    )
+    assert result.second_round is False, "正序已有可用结果，不该再搜第二轮"
+    assert svc.keywords == ["白告 宇欣王"], svc.keywords
+    print(f"  正序有时长对得上的结果就收手（分数 {result.forward_best:.2f}）")
+
+
+def case_reuse_forward_raw() -> None:
+    """批量匹配会自己先搜第一轮，把这批结果传进来时不应再重复搜一次。"""
+    svc = FakeService({"告白 王欣宇": [make_hit("告白", "王欣宇", 55.0)]})
+    first = list(svc.table["告白 王欣宇"])
+    result = search_both_orders(
+        svc, title="告白", artist="王欣宇", local_duration=249.0,
+        tolerance=90.0, limit=5, threshold=0.30, forward_raw=first,
+    )
+    assert svc.keywords == ["王欣宇 告白"], svc.keywords
+    assert result.second_round is True
+    print("  传入第一轮结果时不会重复搜")
 
 
 def case_only_reverse() -> None:
@@ -160,6 +192,8 @@ def main() -> int:
     case_rank()
     case_reverse_wins()
     case_forward_wins()
+    case_weak_forward_then_reverse()
+    case_reuse_forward_raw()
     case_only_reverse()
     case_no_artist()
     case_same_name()

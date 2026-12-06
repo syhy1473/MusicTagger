@@ -235,61 +235,109 @@ class BatchMatchWorker(QThread):
         self._cancel.set()
 
     def run(self) -> None:
-        from .online import search_both_orders
+        from .online import WEAK_SCORE, rank_hits, search_both_orders
 
         ok = empty = 0
         total = len(self._tracks)
-        for index, track in enumerate(self._tracks, 1):
-            if self._cancel.is_set() or self.isInterruptionRequested():
-                break
-            note = ""
-            hits: list = []
-            track.duration_mismatch = False
-            track.swapped_order = False
-            try:
-                if track.needs_manual:
-                    note = "缺歌名或歌手"
-                else:
-                    # 歌名歌手有可能被读反了，两种顺序一起搜，谁对得上用谁
-                    result = search_both_orders(
-                        self._service,
-                        track.title_for_search,
-                        track.artist,
-                        local_duration=track.duration,
-                        enabled=self._enabled,
-                        tolerance=self._tolerance,
-                        limit=self._limit,
-                        threshold=0.30,
-                    )
-                    hits = result.hits
-                    track.swapped_order = result.swapped
-                    raw_hits = result.raw_hits
-                    dropped = result.dropped
-                    if hits:
-                        note = hits[0].display
-                        if result.swapped:
-                            note += "（歌名歌手按反序也搜到了，已自动采用）"
-                        if dropped:
-                            note += f"（按时长排除 {dropped} 条）"
-                    else:
-                        note = (
-                            f"没有时长相近的结果（已排除 {dropped} 条）"
-                            if dropped
-                            else "没有足够相近的结果"
-                        )
-                    # 正反两种顺序都试过还是没有时长对得上的，提醒可能是别的版本
-                    track.duration_mismatch = bool(not hits and raw_hits and dropped)
-            except Exception as exc:
-                note = f"{type(exc).__name__}: {exc}"
+        done = 0
+        # 第一轮没搜到足够可靠结果的，留到第二轮对调歌名歌手再搜
+        pending: list = []
+
+        def finish(track: Track, index: int, hits: list, note: str) -> None:
+            nonlocal ok, empty, done
             track.candidates = list(hits)
             track.match_note = note
             if hits:
                 ok += 1
             else:
                 empty += 1
+            done += 1
             self.track_done.emit(index - 1, track, hits, note)
-            self.progress.emit(index, total)
+            self.progress.emit(done, total)
+
+        def stopped() -> bool:
+            return self._cancel.is_set() or self.isInterruptionRequested()
+
+        # ---- 第一轮：只按正常顺序（歌名在前）搜
+        for index, track in enumerate(self._tracks, 1):
+            if stopped():
+                return
+            track.duration_mismatch = False
+            track.swapped_order = False
+            if track.needs_manual:
+                finish(track, index, [], "缺歌名或歌手")
+                continue
+            try:
+                hits = self._service.search_all(
+                    f"{track.title_for_search} {track.artist}".strip(),
+                    self._enabled,
+                    per_plugin=6,
+                )
+                kept, best, dropped = rank_hits(
+                    hits,
+                    track.title_for_search,
+                    track.artist,
+                    local_duration=track.duration,
+                    tolerance=self._tolerance,
+                    limit=self._limit,
+                    threshold=0.30,
+                )
+            except Exception as exc:
+                finish(track, index, [], f"{type(exc).__name__}: {exc}")
+                continue
+
+            if kept and best >= WEAK_SCORE:
+                # 正常顺序就找到了确凿的结果，不用再补搜
+                finish(track, index, kept, self._note(kept, dropped, "", False))
+                continue
+            # 要么没结果，要么只有「时长勉强对得上、名字对不上」的弱结果，
+            # 留到第二轮对调歌名歌手再试（第一轮的结果带过去，不重复搜）
+            pending.append((index, track, hits, dropped))
+
+        # ---- 第二轮：只对第一轮不太对劲的歌，把歌名歌手对调再搜
+        for index, track, raw_first, dropped_first in pending:
+            if stopped():
+                return
+            try:
+                result = search_both_orders(
+                    self._service,
+                    track.title_for_search,
+                    track.artist,
+                    local_duration=track.duration,
+                    enabled=self._enabled,
+                    tolerance=self._tolerance,
+                    limit=self._limit,
+                    threshold=0.30,
+                    forward_raw=raw_first,
+                )
+                hits = result.hits
+                track.swapped_order = result.swapped
+                raw_hits = result.raw_hits
+                dropped = result.dropped
+                if hits:
+                    note = self._note(hits, dropped, "", result.swapped)
+                else:
+                    note = (
+                        f"没有时长相近的结果（已排除 {dropped} 条）"
+                        if dropped
+                        else "没有足够相近的结果"
+                    )
+                track.duration_mismatch = bool(not hits and raw_hits and dropped)
+            except Exception as exc:
+                hits = []
+                note = f"{type(exc).__name__}: {exc}"
+            finish(track, index, hits, note)
+
         self.finished_ok.emit(ok, empty)
+
+    @staticmethod
+    def _note(hits: list, dropped: int, prefix: str, swapped: bool) -> str:
+        note = hits[0].display if hits else ""
+        if swapped:
+            note += "（歌名歌手对调后才搜到，已自动采用）"
+        if dropped:
+            note += f"（按时长排除 {dropped} 条）"
+        return (prefix + note) if prefix else note
 
 
 class ApplyHitWorker(QThread):

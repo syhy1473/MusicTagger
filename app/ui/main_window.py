@@ -292,12 +292,23 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._btn("选择输出文件夹", self._pick_output_dir, ghost=True))
 
         layout.addWidget(self._section("三、处理"))
-        self.btn_match = self._btn("① 批量在线匹配", self._batch_match, primary=True)
+        self.btn_match = self._btn(
+            "① 批量在线匹配", self._batch_match, primary=True,
+            tip="只搜候选，不动文件。搜完把鼠标停在某一行，就能看到这一首的候选。",
+        )
         layout.addWidget(self.btn_match)
-        self.btn_write = self._btn("② 批量写入标签", self._write_all, primary=True)
-        layout.addWidget(self.btn_write)
-        self.btn_accept = self._btn("★ 采纳全部置顶结果", self._accept_all_top)
+        self.btn_accept = self._btn(
+            "② 采纳置顶并写入", self._accept_all_top, primary=True,
+            tip="每首都直接采用排第一的候选，取歌词 + 封面并写进文件。"
+                "想自己挑，就别点这个，改用鼠标悬停逐首点选。",
+        )
         layout.addWidget(self.btn_accept)
+        self.btn_write = self._btn(
+            "③ 写入已挂好的歌词封面", self._write_all,
+            tip="不联网，只把已经准备好的内容写进文件：同名的 .lrc 歌词、"
+                "同目录的 cover/folder 图片，以及你手动选过的候选。",
+        )
+        layout.addWidget(self.btn_write)
         layout.addWidget(self._btn("用文件名补歌名歌手", self._fill_from_filename, ghost=True))
 
         layout.addSpacing(4)
@@ -432,7 +443,13 @@ class MainWindow(QMainWindow):
         return label
 
     @staticmethod
-    def _btn(text: str, slot, primary: bool = False, ghost: bool = False) -> QPushButton:
+    def _btn(
+        text: str,
+        slot,
+        primary: bool = False,
+        ghost: bool = False,
+        tip: str = "",
+    ) -> QPushButton:
         button = QPushButton(text)
         button.clicked.connect(slot)
         if primary:
@@ -440,6 +457,8 @@ class MainWindow(QMainWindow):
             button.setMinimumHeight(36)
         elif ghost:
             button.setObjectName("Ghost")
+        if tip:
+            button.setToolTip(tip)
         return button
 
     # ---------------------------------------------------------------- 工具栏
@@ -1736,7 +1755,7 @@ class MainWindow(QMainWindow):
         track.cover_source = Path(path).name
         track.mark_touched()
         self.detail_cover.set_image(data)
-        self._say("封面已选，点「只写这一首」或「② 批量写入标签」生效")
+        self._say("封面已选，点「只写这一首」或「③ 写入已挂好的歌词封面」生效")
 
     # ================================================================ 写入
     def _write_current(self) -> None:

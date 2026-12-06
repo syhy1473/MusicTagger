@@ -1,14 +1,15 @@
+# -*- coding: utf-8 -*-
 """Node 桥接客户端：与 node_bridge.js 子进程通信。"""
 from __future__ import annotations
 
 import atexit
 import json
 import os
-import queue
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,15 +55,22 @@ def locate_bridge_script() -> Path:
 
 
 class NodeBridge:
-    """长驻的 Node 子进程，负责加载 MusicFree 插件。"""
+    """长驻的 Node 子进程，负责加载 MusicFree 插件。
+
+    多个线程可以同时调用 ``call()``：写请求由写锁排队，等回包则各等各的，
+    回包由读取线程按 id 分发，谁也不挡谁。桥接进程那边同样是并发处理，
+    所以「7 个音源一起搜」是并行的，不再是一条链慢慢往下串。
+    """
 
     def __init__(self, script_path: Optional[Path] = None) -> None:
         self.script_path = Path(script_path or locate_bridge_script())
         self._proc: Optional[subprocess.Popen] = None
         self._reader: Optional[threading.Thread] = None
-        self._lines: "queue.Queue[Optional[dict]]" = queue.Queue()
-        self._lock = threading.Lock()
+        self._pending: Dict[int, dict] = {}
+        self._cond = threading.Condition()
+        self._write_lock = threading.Lock()
         self._next_id = 0
+        self._dead = False
         self.last_error = ""
         atexit.register(self.close)
 
@@ -91,16 +99,17 @@ class NodeBridge:
             cwd=str(self.script_path.parent),
             **creation,
         )
-        self._lines = queue.Queue()
+        with self._cond:
+            self._pending.clear()
+            self._dead = False
         self._reader = threading.Thread(
-            target=self._pump, args=(self._proc, self._lines), daemon=True
+            target=self._pump, args=(self._proc,), daemon=True
         )
         self._reader.start()
         return self._proc
 
-    @staticmethod
-    def _pump(proc: subprocess.Popen, sink: "queue.Queue[Optional[dict]]") -> None:
-        """后台线程：持续读 stdout，解析成 dict 投入队列。"""
+    def _pump(self, proc: subprocess.Popen) -> None:
+        """后台线程：持续读 stdout，按 id 把回包交给等待的调用方。"""
         assert proc.stdout is not None
         try:
             for raw in iter(proc.stdout.readline, b""):
@@ -108,16 +117,24 @@ class NodeBridge:
                 if not text or not text.startswith("{"):
                     continue
                 try:
-                    sink.put(json.loads(text))
+                    payload = json.loads(text)
                 except json.JSONDecodeError:
                     continue
+                with self._cond:
+                    self._pending[payload.get("id")] = payload
+                    self._cond.notify_all()
         except (ValueError, OSError):
             pass
         finally:
-            sink.put(None)  # 结束标记
+            with self._cond:
+                self._dead = True
+                self._cond.notify_all()
 
     def close(self) -> None:
         proc, self._proc = self._proc, None
+        with self._cond:
+            self._dead = True
+            self._cond.notify_all()
         if proc is None:
             return
         try:
@@ -135,8 +152,8 @@ class NodeBridge:
 
     # ---------------------------------------------------------------- 调用
     def call(self, cmd: str, timeout: float = 45.0, **payload: Any) -> Any:
-        """同步调用一个命令。"""
-        with self._lock:
+        """调用一个命令。多线程可同时进入，互不阻塞。"""
+        with self._write_lock:
             proc = self._ensure_started()
             self._next_id += 1
             req_id = self._next_id
@@ -149,31 +166,26 @@ class NodeBridge:
                 self.close()
                 raise PluginError(f"桥接进程已退出：{exc}") from exc
 
-            reply = self._wait_reply(req_id, timeout)
-            if reply is None:
-                raise PluginError("桥接进程无响应（超时）")
-            if not reply.get("ok"):
-                raise PluginError(reply.get("error") or "插件调用失败")
-            return reply.get("data")
+        reply = self._wait_reply(req_id, timeout)
+        if reply is None:
+            raise PluginError("桥接进程无响应（超时）")
+        if not reply.get("ok"):
+            raise PluginError(reply.get("error") or "插件调用失败")
+        return reply.get("data")
 
     def _wait_reply(self, req_id: int, timeout: float) -> Optional[dict]:
-        import time
-
         deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            try:
-                payload = self._lines.get(timeout=min(remaining, 1.0))
-            except queue.Empty:
-                continue
-            if payload is None:
-                self.close()
-                raise PluginError("桥接进程意外结束")
-            if payload.get("id") == req_id:
-                return payload
-            # 不匹配的响应（上一轮超时残留）直接丢弃
+        with self._cond:
+            while True:
+                payload = self._pending.pop(req_id, None)
+                if payload is not None:
+                    return payload
+                if self._dead:
+                    raise PluginError("桥接进程意外结束")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(min(remaining, 0.5))
 
     # ---------------------------------------------------------------- 封装
     def scan(self, directory) -> List[Dict[str, Any]]:
