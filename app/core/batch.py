@@ -170,6 +170,7 @@ def plan_outputs(tracks: Sequence[Track], out_dir) -> int:
             key = str(dest).lower()
         used.add(key)
         track.out_path = dest
+        track.copy_mode = True
         done += 1
     return len(tracks) - done
 
@@ -178,13 +179,16 @@ def clear_outputs(tracks: Sequence[Track]) -> None:
     """清空输出计划（回到原地写入）。"""
     for track in tracks:
         track.out_path = None
+        track.copy_mode = False
 
 
 def materialize_target(track: Track) -> Path:
     """确保输出副本存在，返回真正要写入的路径。"""
-    if not track.is_copy:
+    if not track.copy_mode:
         return track.path
     dest = track.out_path
+    if dest is None:
+        raise ValueError("还没有算好输出位置，请先在左侧勾选「复制到输出文件夹」并选择目录")
     dest.parent.mkdir(parents=True, exist_ok=True)
     need_copy = True
     if dest.is_file():

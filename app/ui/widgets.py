@@ -36,9 +36,23 @@ COL_ARTIST = 3
 COL_DURATION = 4
 COL_FORMAT = 5
 COL_CAND = 6
-COL_STATE = 7
+COL_LYRIC = 7
+COL_COVER = 8
 
-HEADERS = ["", "#", "歌名", "歌手", "时长", "格式", "候选", "状态"]
+HEADERS = ["", "#", "歌名", "歌手", "时长", "格式", "候选", "歌词", "封面"]
+
+# 各列初始宽度（用户可拖动表头边界自由调整）
+INITIAL_WIDTHS = {
+    COL_MARK: 28,
+    COL_INDEX: 40,
+    COL_TITLE: 230,
+    COL_ARTIST: 190,
+    COL_DURATION: 58,
+    COL_FORMAT: 58,
+    COL_CAND: 78,
+    COL_LYRIC: 56,
+    COL_COVER: 56,
+}
 
 # 需要描白边的匹配状态
 BORDER_STATES = {MATCH_AUTO, MATCH_CHOSEN, MATCH_DONE}
@@ -66,23 +80,19 @@ class MatchTable(QTableWidget):
         self.viewport().setMouseTracking(True)
 
         header = self.horizontalHeader()
-        header.setSectionResizeMode(COL_MARK, QHeaderView.Fixed)
-        header.setSectionResizeMode(COL_INDEX, QHeaderView.Fixed)
-        # 歌名固定 240，剩余宽度给歌手，避免歌名把整行撑太长
-        header.setSectionResizeMode(COL_TITLE, QHeaderView.Interactive)
+        # 歌名列占固定宽度、歌手列自动吃掉剩余宽度，其余各列的边界都能拖。
+        # 不启用 stretchLastSection，否则最后一列（封面）会被拉得很宽且拖不动。
+        for col in range(len(HEADERS)):
+            header.setSectionResizeMode(col, QHeaderView.Interactive)
         header.setSectionResizeMode(COL_ARTIST, QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_DURATION, QHeaderView.Fixed)
-        header.setSectionResizeMode(COL_FORMAT, QHeaderView.Fixed)
-        header.setSectionResizeMode(COL_CAND, QHeaderView.Fixed)
-        header.setSectionResizeMode(COL_STATE, QHeaderView.Fixed)
-        self.setColumnWidth(COL_MARK, 30)
-        self.setColumnWidth(COL_INDEX, 40)
-        self.setColumnWidth(COL_TITLE, 240)
-        self.setColumnWidth(COL_DURATION, 58)
-        self.setColumnWidth(COL_FORMAT, 58)
-        self.setColumnWidth(COL_CAND, 76)
-        self.setColumnWidth(COL_STATE, 150)
+        for col, width in INITIAL_WIDTHS.items():
+            if col == COL_ARTIST:
+                continue
+            self.setColumnWidth(col, width)
+        header.setStretchLastSection(False)
+        header.setSectionsMovable(False)
         header.setHighlightSections(False)
+        header.setMinimumSectionSize(24)
 
         self._border_rows: set[int] = set()
         self._hover_row = -1
@@ -111,10 +121,12 @@ class MatchTable(QTableWidget):
             last = self.visualRect(self.model().index(row, last_col))
             if not first.isValid() or not last.isValid():
                 continue
+            # 列宽由用户拖动决定，右边可能留下空白：白边最多延伸到视口右缘
+            right = min(last.right(), self.viewport().width() - 1)
             rect = QRect(
                 first.left() + 1,
                 first.top() + 1,
-                last.right() - first.left() - 1,
+                max(0, right - first.left() - 1),
                 first.height() - 2,
             )
             painter.drawRoundedRect(rect, 5, 5)
@@ -439,40 +451,21 @@ def lyric_tag(track: Track) -> tuple[str, str]:
     """歌词状态：("有", 颜色) 或 ("无", 颜色)。"""
     if track.lyrics or track.has_lyrics:
         return "有", "#57d38c"
-    return "无", "#5f7288"
+    return "无", "#e2b64e"
 
 
 def cover_tag(track: Track) -> tuple[str, str]:
     """封面状态：("有", 颜色) 或 ("无", 颜色)。"""
     if track.cover_bytes or track.has_cover:
         return "有", "#57d38c"
-    return "无", "#5f7288"
+    return "无", "#e2b64e"
 
 
-def status_cell(track: Track, busy: str = "") -> tuple[str, str]:
-    """状态列：匹配状态 + 歌词/封面有无。返回 (文字, 颜色)。"""
-    state = state_text(track, busy)
-    lyric, _ = lyric_tag(track)
-    cover, _ = cover_tag(track)
-    text = f"{state} · 词{lyric}图{cover}"
-    if busy:
-        color = "#9fdcff"
-    elif track.status == "失败":
-        color = "#f07171"
-    elif track.status == "已写入" or track.match_state == MATCH_DONE:
-        color = "#57d38c"
-    elif track.match_state == MATCH_NEED:
-        color = "#f0a04a"
-    elif track.match_state == MATCH_NONE:
-        color = "#8b98ab"
-    else:
-        color = "#6c7f99"
-    return text, color
-
-
-def status_tooltip(track: Track) -> str:
-    """状态列的悬停说明。"""
+def state_tooltip(track: Track) -> str:
+    """标记列的悬停说明：匹配状态 + 歌词封面的具体情况。"""
     lines = [f"匹配状态：{state_text(track)}", f"歌词：{track.lyrics_state}", f"封面：{track.cover_state}"]
+    if track.match_note:
+        lines.append(track.match_note)
     if track.error:
         lines.append(f"错误：{track.error}")
     return "\n".join(lines)

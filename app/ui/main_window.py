@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
-    QStatusBar,
     QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
@@ -72,22 +71,24 @@ from .widgets import (
     BORDER_STATES,
     COL_ARTIST,
     COL_CAND,
+    COL_COVER,
     COL_DURATION,
     COL_FORMAT,
     COL_INDEX,
+    COL_LYRIC,
     COL_MARK,
-    COL_STATE,
     COL_TITLE,
     CandidatePopup,
     CoverPreview,
     MatchTable,
     cand_text,
+    cover_tag,
     format_duration,
+    lyric_tag,
     mark_color,
     mark_text,
     state_text,
-    status_cell,
-    status_tooltip,
+    state_tooltip,
 )
 
 BUSY_MATCHING = "搜索中…"
@@ -123,7 +124,6 @@ class MainWindow(QMainWindow):
 
         self.setStyleSheet(DARK_QSS)
         self._build_ui()
-        self.setStatusBar(QStatusBar())
         self._update_stats()
 
         self._popup_timer = QTimer(self)
@@ -162,6 +162,7 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 4)
         splitter.setSizes([420, 330])
+        splitter.setChildrenCollapsible(False)
         body_layout.addWidget(splitter, 1)
         body_layout.addWidget(self._build_progress())
         outer.addWidget(body, 1)
@@ -335,6 +336,15 @@ class MainWindow(QMainWindow):
             return None
         folder = self.settings.output_dir
         return Path(folder) if folder else None
+
+    def _ensure_output_plan(self) -> None:
+        """复制模式下，确保每首歌都有输出落点；缺失就立刻重算。"""
+        out = self._output_dir()
+        if out is None or not self.tracks:
+            return
+        if all(t.out_path is not None for t in self.tracks):
+            return
+        plan_outputs(self.tracks, out)
 
     def _refresh_output_plan(self) -> None:
         """按当前设置重新计算每首歌写到哪儿。"""
@@ -547,8 +557,21 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.progress, 1)
         self.progress_text = QLabel("就绪")
         self.progress_text.setObjectName("StatusText")
+        self.progress_text.setMinimumWidth(260)
+        self.progress_text.setToolTip("")
         layout.addWidget(self.progress_text)
         return bar
+
+    def _say(self, message: str, detail: str = "", timeout: int = 0) -> None:
+        """把提示写进底部进度区（没有独立状态栏）。
+
+        短句走 progress_text；长一点的说明放 tooltip，避免把布局撑歪。
+        """
+        text = message.replace("\n", " ").strip()
+        if len(text) > 60:
+            text = text[:58] + "…"
+        self.progress_text.setText(text)
+        self.progress_text.setToolTip(detail or message)
 
     # ================================================================ 插件
     def _load_plugins(self) -> None:
@@ -572,7 +595,7 @@ class MainWindow(QMainWindow):
             self.plugin_label.setText("音源 0 个可用")
             self.plugin_label.setToolTip("请检查插件目录，或点下面的「音源设置」")
             self.plugin_label.setStyleSheet("color:#f0a04a; font-size:11px;")
-        self.statusBar().showMessage(f"已加载 {len(usable)} 个音源插件")
+        self._say(f"已加载 {len(usable)} 个音源插件")
 
     def _on_plugins_failed(self, message: str) -> None:
         self.plugin_label.setText("音源加载失败")
@@ -627,14 +650,14 @@ class MainWindow(QMainWindow):
         """移除当前选中的那个源文件夹（多选时一并移除）。"""
         items = self.src_list.selectedItems()
         if not items:
-            self.statusBar().showMessage("先在列表里点一个文件夹，再点「移除选中」")
+            self._say("先在列表里点一个文件夹，再点「移除选中」")
             return
         for item in items:
             self.src_list.takeItem(self.src_list.row(item))
         self.settings.source_roots = self._source_folders()
         save_settings(self.settings)
         self._sync_source_buttons()
-        self.statusBar().showMessage(f"已移除 {len(items)} 个源文件夹")
+        self._say(f"已移除 {len(items)} 个源文件夹")
 
     def _clear_sources(self) -> None:
         """清空整个源文件夹列表（不动已经在列表里的歌曲）。"""
@@ -655,7 +678,7 @@ class MainWindow(QMainWindow):
         self.settings.source_roots = []
         save_settings(self.settings)
         self._sync_source_buttons()
-        self.statusBar().showMessage("源文件夹列表已清空")
+        self._say("源文件夹列表已清空")
 
     def _on_src_menu(self, pos: QPoint) -> None:
         """右键菜单：移除 / 在资源管理器里打开。"""
@@ -717,7 +740,7 @@ class MainWindow(QMainWindow):
             return
         self.settings.last_folder = folder
         added = self._add_source(folder)
-        self.statusBar().showMessage(
+        self._say(
             f"已加入源文件夹：{folder}" if added else "这个文件夹已经在列表里了"
         )
 
@@ -766,11 +789,11 @@ class MainWindow(QMainWindow):
         need = sum(1 for t in self.tracks if t.match_state == MATCH_NEED)
         self.progress_text.setText(f"已添加 {added} 首，共 {len(self.tracks)} 首")
         if need:
-            self.statusBar().showMessage(
+            self._say(
                 f"{need} 首缺少歌名或歌手，选中后在下方填写，再点「用此信息匹配这首」"
             )
         else:
-            self.statusBar().showMessage("信息齐全，可以点「① 批量在线匹配」")
+            self._say("信息齐全，可以点「① 批量在线匹配」")
 
     def _on_scan_failed(self, message: str) -> None:
         self.progress.setRange(0, 100)
@@ -831,6 +854,7 @@ class MainWindow(QMainWindow):
             mark_item = QTableWidgetItem(mark_text(track))
             mark_item.setTextAlignment(Qt.AlignCenter)
             mark_item.setForeground(QColor(mark_color(track)))
+            mark_item.setToolTip(state_tooltip(track))
             font = mark_item.font()
             font.setBold(True)
             mark_item.setFont(font)
@@ -874,17 +898,25 @@ class MainWindow(QMainWindow):
                 fmt_item.setToolTip(track.format_note + "\n已按真实格式处理，不影响写入。")
             self.table.setItem(row, COL_FORMAT, fmt_item)
 
+            lyric_value, lyric_color = lyric_tag(track)
+            lyric_item = QTableWidgetItem(lyric_value)
+            lyric_item.setTextAlignment(Qt.AlignCenter)
+            lyric_item.setForeground(QColor(lyric_color))
+            lyric_item.setToolTip(f"歌词：{track.lyrics_state}")
+            self.table.setItem(row, COL_LYRIC, lyric_item)
+
+            cover_value, cover_color = cover_tag(track)
+            cover_item = QTableWidgetItem(cover_value)
+            cover_item.setTextAlignment(Qt.AlignCenter)
+            cover_item.setForeground(QColor(cover_color))
+            cover_item.setToolTip(f"封面：{track.cover_state}")
+            self.table.setItem(row, COL_COVER, cover_item)
+
             cand_item = QTableWidgetItem(cand_text(track))
             cand_item.setTextAlignment(Qt.AlignCenter)
             cand_item.setForeground(QColor("#9fdcff" if track.candidates else "#5f7288"))
+            cand_item.setToolTip(state_tooltip(track))
             self.table.setItem(row, COL_CAND, cand_item)
-
-            state_value, state_color = status_cell(track, busy)
-            state_item = QTableWidgetItem(state_value)
-            state_item.setTextAlignment(Qt.AlignCenter)
-            state_item.setForeground(QColor(state_color))
-            state_item.setToolTip(status_tooltip(track))
-            self.table.setItem(row, COL_STATE, state_item)
 
         self.table.set_border_rows(border_rows)
         self.table.setUpdatesEnabled(True)
@@ -944,6 +976,8 @@ class MainWindow(QMainWindow):
             bits.append(track.format_note)
         if track.is_copy:
             bits.append(f"输出 → {track.target_path}")
+        elif self._output_dir() is not None:
+            bits.append(f"就地改源文件 → {track.target_path}")
         self.detail_meta.setText(" · ".join(bits))
         self.detail_meta.setToolTip(
             f"源文件：{track.path}\n写入位置：{track.target_path}"
@@ -951,7 +985,11 @@ class MainWindow(QMainWindow):
         self.edit_title.setText(track.title)
         self.edit_artist.setText(track.artist)
 
-        cover = track.cover_bytes or extract_cover_bytes(track.path)
+        cover = track.cover_bytes
+        if not cover:
+            found = extract_cover_bytes(track.path)
+            if found:
+                cover = found[0]
         self.detail_cover.set_image(cover, "无封面")
 
         text = track.lyrics or ""
@@ -1036,7 +1074,7 @@ class MainWindow(QMainWindow):
         changed = sum(1 for t in self.tracks if t.fill_from_filename())
         self._rebuild_table()
         self._update_stats()
-        self.statusBar().showMessage(f"已用文件名补齐 {changed} 首（橙色歌手名请确认）")
+        self._say(f"已用文件名补齐 {changed} 首（橙色歌手名请确认）")
 
     def _on_meta_edited(self) -> None:
         if self._loading_detail:
@@ -1063,7 +1101,7 @@ class MainWindow(QMainWindow):
         title = self.edit_title.text().strip() or track.title
         artist = self.edit_artist.text().strip() or track.artist
         if not title and not artist:
-            self.statusBar().showMessage("两个框都是空的，没有可互换的内容")
+            self._say("两个框都是空的，没有可互换的内容")
             return
         # 直接改 Track，再刷新界面，避免 textChanged 反复覆盖
         track.title = artist
@@ -1076,7 +1114,7 @@ class MainWindow(QMainWindow):
         self._show_track(track)
         self._rebuild_table()
         self._update_stats()
-        self.statusBar().showMessage(
+        self._say(
             f"已互换：歌名「{artist}」，歌手「{title}」"
         )
 
@@ -1139,7 +1177,7 @@ class MainWindow(QMainWindow):
         self._rebuild_table()
         self._update_stats()
         self.progress_text.setText(f"匹配完成：{ok} 首有候选，{empty} 首无结果")
-        self.statusBar().showMessage("把鼠标移到某首歌上，点候选里的任意一条即可写入")
+        self._say("把鼠标移到某首歌上，点候选里的任意一条即可写入")
 
     def _match_current(self) -> None:
         track = self._track_at(self._current_row)
@@ -1187,6 +1225,8 @@ class MainWindow(QMainWindow):
         if not (0 <= candidate_index < len(track.candidates)):
             QTimer.singleShot(0, self._pump_apply)
             return
+        # 落点必须是最新的：复制模式下 out_path 缺失会误写原文件
+        self._ensure_output_plan()
         hit: SongHit = track.candidates[candidate_index]
         real = self.tracks.index(track) if track in self.tracks else -1
         if real >= 0:
@@ -1218,7 +1258,7 @@ class MainWindow(QMainWindow):
             self._show_track(track)
         extra = "封面+歌词" if wrote_cover else "仅歌词（保留原封面）"
         self.progress_text.setText(f"已写入 {track.display_name}：{extra}")
-        self.statusBar().showMessage(f"写入成功 · {source}")
+        self._say(f"写入成功 · {source}")
         QTimer.singleShot(0, self._pump_apply)
 
     def _on_apply_failed(self, real: int, message: str) -> None:
@@ -1227,7 +1267,7 @@ class MainWindow(QMainWindow):
         self._rebuild_table()
         track = self._track_at(real)
         name = track.display_name if track else "这首歌"
-        self.statusBar().showMessage(f"写入失败：{name} · {message}")
+        self._say(f"写入失败：{name} · {message}")
         self.progress_text.setText("写入失败")
         if not self._batch_running:
             QMessageBox.warning(self, "写入失败", f"{name}\n\n{message}")
@@ -1291,7 +1331,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "同目录没有找到 cover/folder/front 之类的图片。")
             return
         self.detail_cover.set_image(track.cover_bytes, "无封面")
-        self.statusBar().showMessage(f"已取同目录封面：{track.cover_source}")
+        self._say(f"已取同目录封面：{track.cover_source}")
 
     def _choose_cover(self) -> None:
         track = self._track_at(self._current_row)
@@ -1313,7 +1353,7 @@ class MainWindow(QMainWindow):
         track.cover_mime = guess_cover_mime(data)
         track.cover_source = Path(path).name
         self.detail_cover.set_image(data)
-        self.statusBar().showMessage("封面已选，点「只写这一首」或「② 批量写入标签」生效")
+        self._say("封面已选，点「只写这一首」或「② 批量写入标签」生效")
 
     # ================================================================ 写入
     def _write_current(self) -> None:
@@ -1338,6 +1378,8 @@ class MainWindow(QMainWindow):
     def _run_write(self, targets: List[Track]) -> None:
         if self._write_worker is not None and self._write_worker.isRunning():
             return
+        # 写入前按当前设置重新算一次落点，避免设置改过之后写到旧位置（或漏回原文件）
+        self._refresh_output_plan()
         self.progress.setRange(0, len(targets))
         self.progress.setValue(0)
         self.btn_write.setEnabled(False)
@@ -1368,9 +1410,9 @@ class MainWindow(QMainWindow):
         else:
             where = self._output_dir()
             if where is not None:
-                self.statusBar().showMessage(f"全部写入完成 ✔ 副本已保存在 {where}")
+                self._say(f"全部写入完成 ✔ 副本已保存在 {where}")
             else:
-                self.statusBar().showMessage("全部写入完成 ✔ 源文件已更新")
+                self._say("全部写入完成 ✔ 源文件已更新")
 
     # ================================================================ 统计
     def _update_stats(self) -> None:
@@ -1470,16 +1512,16 @@ class MainWindow(QMainWindow):
         folders = [Path(f) for f in self._source_folders() if Path(f).is_dir()]
         if folders:
             if gone_set:
-                self.statusBar().showMessage(
+                self._say(
                     "已恢复上次列表，" + "，".join(parts) + "；正在检查源文件夹…"
                 )
             else:
-                self.statusBar().showMessage(
+                self._say(
                     "已恢复上次列表" + ("（" + "，".join(parts) + "）" if parts else "")
                     + "；正在检查源文件夹是否有新文件…"
                 )
             self._start_scan(folders)
         elif parts:
-            self.statusBar().showMessage(" · ".join(parts))
+            self._say(" · ".join(parts))
 
     # ================================================================ 统计

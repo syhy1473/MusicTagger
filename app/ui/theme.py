@@ -157,6 +157,9 @@ QTableWidget {
     selection-color: #ffffff;
 }
 QTableWidget::item { padding: 5px 6px; }
+QHeaderView {
+    background: #141c28;
+}
 QHeaderView::section {
     background: #141c28;
     color: #8296b2;
@@ -166,6 +169,13 @@ QHeaderView::section {
     padding: 7px 6px;
     font-size: 12px;
     font-weight: 600;
+}
+/* 列宽可拖动：表头里没有 section 覆盖的空白区也用深色，避免露出系统浅色 */
+QHeaderView::section:last,
+QHeaderView::up-arrow, QHeaderView::down-arrow { background: #141c28; }
+QTableCornerButton::section {
+    background: #141c28;
+    border: none;
 }
 
 QTextEdit, QPlainTextEdit {

@@ -101,6 +101,7 @@ class Track:
     # 复制模式：标签写到 out_path，源文件不动
     out_path: Optional[Path] = None
     source_root: Optional[Path] = None
+    copy_mode: bool = False
 
     @property
     def target_path(self) -> Path:
