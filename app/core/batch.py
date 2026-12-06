@@ -34,6 +34,25 @@ class BatchResult:
     messages: List[str] = field(default_factory=list)
 
 
+def refresh_tag_state(track: Track, path: Optional[Path] = None) -> None:
+    """按磁盘上的真实标签刷新 has_lyrics / has_cover。
+
+    界面上的「歌词/封面 有 无」必须反映文件里实际写了什么，
+    不能拿内存里「准备好要写的内容」充数。
+    """
+    target = path or track.target_path
+    try:
+        snap = read_snapshot(target)
+    except Exception:
+        return
+    track.has_lyrics = snap.has_lyrics
+    track.has_cover = snap.has_cover
+    if not track.title:
+        track.title = snap.title
+    if not track.artist:
+        track.artist = snap.artist
+
+
 def scan_folder(folder, recurse: bool = True) -> List[Path]:
     """扫描目录里的音频文件。"""
     folder = Path(folder)
@@ -225,8 +244,8 @@ def apply_pending(
             target = materialize_target(track)
             write_tags(target, lyrics=track.lyrics, cover=cover)
             track.status = "已写入"
-            track.has_lyrics = track.has_lyrics or track.lyrics is not None
-            track.has_cover = track.has_cover or track.cover_bytes is not None
+            # 写完以磁盘为准回读一次，别凭内存猜「有/无」
+            refresh_tag_state(track, target)
             track.error = ""
             result.success += 1
         except Exception as exc:

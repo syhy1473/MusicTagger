@@ -371,11 +371,13 @@ class ApplyHitWorker(QThread):
                 track.cover_bytes = cover[0]
                 track.cover_mime = cover[1]
                 track.cover_source = f"在线·{hit.platform}"
-                track.has_cover = True
-            track.has_lyrics = True
             track.chosen = hit
             track.status = "已写入"
             track.error = ""
+            # 以刚写入的那个文件为准回读，别凭内存猜「有/无」
+            from .batch import refresh_tag_state
+
+            refresh_tag_state(track, target)
             self.finished_ok.emit(f"{hit.platform} · {hit.display}", wrote_cover, "")
         except Exception as exc:
             track.status = "失败"

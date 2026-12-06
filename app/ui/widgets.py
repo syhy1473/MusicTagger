@@ -448,15 +448,15 @@ def format_duration(seconds: float) -> str:
 
 
 def lyric_tag(track: Track) -> tuple[str, str]:
-    """歌词状态：("有", 颜色) 或 ("无", 颜色)。"""
-    if track.lyrics or track.has_lyrics:
+    """歌词状态：只看文件里**实际有没有**，不看「准备好了还没写」。"""
+    if track.has_lyrics:
         return "有", "#57d38c"
     return "无", "#e2b64e"
 
 
 def cover_tag(track: Track) -> tuple[str, str]:
-    """封面状态：("有", 颜色) 或 ("无", 颜色)。"""
-    if track.cover_bytes or track.has_cover:
+    """封面状态：只看文件里**实际有没有**，不看「准备好了还没写」。"""
+    if track.has_cover:
         return "有", "#57d38c"
     return "无", "#e2b64e"
 

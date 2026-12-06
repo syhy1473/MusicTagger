@@ -97,6 +97,58 @@ def ensure_plugins_installed() -> int:
     return copied
 
 
+def repair_mojibake(path: str) -> str:
+    """把被 GBK/UTF-8 双向错编码搞坏的路径还原回正确写法。
+
+    历史上用 PowerShell 5.1 改过配置，它按 GBK 读 UTF-8 再以 UTF-8 写回，
+    「桌面」就变成了「妗岄潰」。这类字符串可以逆推：
+    `s.encode('gbk').decode('utf-8')` 成功且结果不同，就说明是乱码。
+    只在**原路径根本不存在、还原后确实存在**时才采信，避免误伤真中文路径。
+    """
+    if not path or os.path.exists(path):
+        return path
+    try:
+        fixed = path.encode("gbk").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return path
+    if fixed and fixed != path and os.path.exists(fixed):
+        return fixed
+    return path
+
+
+def path_is_sane(path: str) -> bool:
+    """判断存下来的路径是不是还能用。
+
+    除了「替换字符」这种明显损坏，历史上还出现过用 PowerShell 5.1 处理
+    UTF-8 配置文件导致的乱码（例如「桌面」被写成「妗岄潰」），这类路径
+    本身是合法字符串、只是指向不存在的目录。这里只把**看起来还能用**的
+    路径放行，其余丢弃，避免界面上出现指向空气的条目。
+    """
+    if not path:
+        return False
+    if "\ufffd" in path:
+        return False
+    return True
+
+
+def unique_paths(paths: List[str]) -> List[str]:
+    """按 Windows 规则去重（大小写不敏感、统一斜杠），保持原有顺序。"""
+    seen: set[str] = set()
+    result: List[str] = []
+    for raw in paths:
+        if not raw or not path_is_sane(raw):
+            continue
+        try:
+            key = os.path.normcase(os.path.normpath(raw))
+        except (OSError, ValueError):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(raw)
+    return result
+
+
 def settings_path() -> Path:
     return app_data_dir() / "settings.json"
 
@@ -113,6 +165,18 @@ def load_settings() -> Settings:
     for key, value in raw.items():
         if hasattr(settings, key):
             setattr(settings, key, value)
+    # 清理历史遗留：先尝试还原被 GBK/UTF-8 错编码的路径，再去重、丢弃损坏项
+    settings.source_roots = [
+        p
+        for p in unique_paths([repair_mojibake(x) for x in (settings.source_roots or [])])
+        if Path(p).is_dir()
+    ]
+    settings.output_dir = repair_mojibake(settings.output_dir or "")
+    if not path_is_sane(settings.output_dir) or not Path(settings.output_dir).is_dir():
+        settings.output_dir = ""
+    settings.last_folder = repair_mojibake(settings.last_folder or "")
+    if not path_is_sane(settings.last_folder) or not Path(settings.last_folder).is_dir():
+        settings.last_folder = ""
     if not settings.plugin_dirs:
         settings.plugin_dirs = [str(default_plugin_dir())]
     return settings

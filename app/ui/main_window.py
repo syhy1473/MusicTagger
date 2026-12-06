@@ -1,6 +1,7 @@
 """主窗口：按「扫描 → 分类 → 批量搜候选 → 悬停选结果 → 写入」的流程组织。"""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -38,8 +39,15 @@ from ..core.batch import (
     clear_outputs,
     plan_outputs,
     preview_text,
+    refresh_tag_state,
 )
-from ..core.config import Settings, default_plugin_dir, load_settings, save_settings
+from ..core.config import (
+    Settings,
+    default_plugin_dir,
+    load_settings,
+    repair_mojibake,
+    save_settings,
+)
 from ..core.lyrics import lyrics_line_count, tidy_lyrics
 from ..core.session import (
     clear_session,
@@ -337,8 +345,24 @@ class MainWindow(QMainWindow):
     def _output_dir(self) -> Optional[Path]:
         if not self.copy_out.isChecked():
             return None
-        folder = self.settings.output_dir
-        return Path(folder) if folder else None
+        folder = repair_mojibake(self.settings.output_dir or "")
+        if not folder:
+            return None
+        if folder != self.settings.output_dir:
+            # 配置里存的是错编码路径，用还原后的；顺手把配置修回去
+            self.settings.output_dir = folder
+            save_settings(self.settings)
+        try:
+            path = Path(folder)
+        except (OSError, ValueError):
+            return None
+        # 目录不存在就建出来；建不出来说明路径坏了，宁可退回原地写入并提示
+        if not path.is_dir():
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return None
+        return path
 
     def _ensure_output_plan(self) -> None:
         """复制模式下，确保每首歌都有输出落点；缺失就立刻重算。"""
@@ -352,6 +376,14 @@ class MainWindow(QMainWindow):
     def _refresh_output_plan(self) -> None:
         """按当前设置重新计算每首歌写到哪儿。"""
         out = self._output_dir()
+        if self.copy_out.isChecked() and out is None:
+            # 勾了复制却没有可用目录：绝不能悄悄改写源文件
+            self._say(
+                "输出文件夹不可用，已改为直接写源文件",
+                f"设置里的输出目录：{self.settings.output_dir or '（空）'}\n"
+                "请重新点「选择输出文件夹」。",
+            )
+            self.out_label.setText("输出目录无效：将直接改源文件")
         if out is None or not self.tracks:
             clear_outputs(self.tracks)
         else:
@@ -620,12 +652,36 @@ class MainWindow(QMainWindow):
             if Path(folder).is_dir():
                 self._append_source_row(folder)
 
-    def _append_source_row(self, folder: str) -> None:
-        """列表里显示文件夹名，完整路径放 tooltip。"""
+    def _append_source_row(self, folder: str) -> bool:
+        """往列表里加一个源文件夹；已经加过就跳过（返回 False）。
+
+        这里必须去重：_restore_sources() 与 _restore_session() 会先后各加一遍，
+        不去重的话每启动一次列表就多一份，越攒越多。
+        """
+        if self._source_index(folder) is not None:
+            return False
         item = QListWidgetItem(Path(folder).name or folder)
         item.setData(Qt.UserRole, folder)
         item.setToolTip(folder)
         self.src_list.addItem(item)
+        return True
+
+    def _norm_path(self, folder: str) -> str:
+        """Windows 路径归一化（大小写、斜杠、结尾分隔符）。"""
+        try:
+            return os.path.normcase(os.path.normpath(folder))
+        except (OSError, ValueError):
+            return folder
+
+    def _source_index(self, folder: str) -> Optional[int]:
+        """已经存在的源文件夹在第几行，没有返回 None。"""
+        target = self._norm_path(folder)
+        for i in range(self.src_list.count()):
+            item = self.src_list.item(i)
+            existing = item.data(Qt.UserRole) or item.text()
+            if self._norm_path(existing) == target:
+                return i
+        return None
 
     def _source_folders(self) -> list[str]:
         return [
@@ -635,9 +691,10 @@ class MainWindow(QMainWindow):
 
     def _add_source(self, folder: str) -> bool:
         folder = str(Path(folder))
-        if folder in self._source_folders():
+        if self._source_index(folder) is not None:
             return False
-        self._append_source_row(folder)
+        if not self._append_source_row(folder):
+            return False
         self.settings.source_roots = self._source_folders()
         save_settings(self.settings)
         self._sync_source_buttons()
@@ -1405,13 +1462,25 @@ class MainWindow(QMainWindow):
         if not self.tracks:
             QMessageBox.information(self, "提示", "先添加音乐文件。")
             return
-        targets = [t for t in self.tracks if t.status != "已写入"]
-        if not targets:
-            QMessageBox.information(self, "提示", "没有待写入的歌曲。")
-            return
+        # 状态可能是上一轮留下的，先按磁盘刷新一遍，避免该写的不写、不该写的反复写
+        for track in self.tracks:
+            refresh_tag_state(track)
         # 先把同目录歌词/封面挂上（在线选过的不会被覆盖）
-        attach_local_lyrics_bulk(targets, self.settings.lyric_mode)
-        attach_folder_covers(targets, override=False)
+        attach_local_lyrics_bulk(self.tracks, self.settings.lyric_mode)
+        attach_folder_covers(self.tracks, override=False)
+        targets = [
+            t for t in self.tracks
+            if (t.lyrics is not None) or (t.cover_bytes is not None)
+        ]
+        if not targets:
+            QMessageBox.information(
+                self,
+                "没有可写的内容",
+                "这些歌既没有挂上歌词，也没有选封面。\n\n"
+                "可以先「① 批量在线匹配」搜候选，点一条结果；\n"
+                "或者把同名的 .lrc 歌词文件和 cover.jpg 放进歌曲文件夹再点这里。",
+            )
+            return
         self._run_write(targets)
 
     def _run_write(self, targets: List[Track]) -> None:
@@ -1419,6 +1488,24 @@ class MainWindow(QMainWindow):
             return
         # 写入前按当前设置重新算一次落点，避免设置改过之后写到旧位置（或漏回原文件）
         self._refresh_output_plan()
+        want_copy = self.copy_out.isChecked()
+        where = self._output_dir()
+        if want_copy and where is None:
+            QMessageBox.warning(
+                self,
+                "输出文件夹不可用",
+                f"设置的输出文件夹打不开：\n{self.settings.output_dir or '（没设置）'}\n\n"
+                "为避免改动源文件，这次先不写。请重新选择输出文件夹，"
+                "或者取消勾选「复制到输出文件夹」（那样会直接改源文件）。",
+            )
+            return
+        if want_copy and not all(t.out_path is not None for t in targets):
+            QMessageBox.warning(
+                self,
+                "落点没算好",
+                "还有歌曲没有算出输出位置，这次先不写，请重试一次。",
+            )
+            return
         self.progress.setRange(0, len(targets))
         self.progress.setValue(0)
         self.btn_write.setEnabled(False)
