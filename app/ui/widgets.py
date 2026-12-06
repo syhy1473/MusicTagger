@@ -81,7 +81,8 @@ class MatchTable(QTableWidget):
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DropOnly)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        # 多选：Ctrl/Shift 点选，空白处按住拖动可以框选一片
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setAlternatingRowColors(True)
         self.setShowGrid(False)
         self.setWordWrap(False)
@@ -216,10 +217,8 @@ class CandidatePopup(QFrame):
         self.list.itemClicked.connect(self._on_clicked)
         layout.addWidget(self.list)
 
-        self._close_timer = QTimer(self)
-        self._close_timer.setSingleShot(True)
-        self._close_timer.setInterval(320)
-        self._close_timer.timeout.connect(self.hide)
+        # 关不关由主窗口统一判断（它知道这一行和弹层各自的位置），
+        # 这里不要再自己挂定时器：两套逻辑互相打架，鼠标还没移到候选上就被关了。
 
         self.setStyleSheet(
             """
@@ -291,7 +290,6 @@ class CandidatePopup(QFrame):
         self.move(self._place(anchor))
         self.show()
         self.raise_()
-        self._close_timer.stop()
 
     def _place(self, anchor: QRect) -> QPoint:
         """把弹层放在这一行的**外面**（优先正下方），别压住这一行自己的信息。"""
@@ -327,14 +325,8 @@ class CandidatePopup(QFrame):
         y = min(max(pos.y(), area.top()), area.bottom() - self.height())
         return QPoint(x, y)
 
-    # 鼠标在弹层里时不关
-    def enterEvent(self, event) -> None:
-        self._close_timer.stop()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._close_timer.start()
-        super().leaveEvent(event)
+    # 弹层自己的进出不做任何关闭判断：主窗口的 _popup_watch 已经知道
+    # 「这一行 / 通道 / 弹层」三块区域，这里再挂一套定时器只会互相打架。
 
 
 class CoverPreview(QLabel):

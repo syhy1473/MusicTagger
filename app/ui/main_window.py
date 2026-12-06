@@ -5,7 +5,15 @@ import os
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QPoint, QRect, QTimer, QUrl, Qt
+from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    QPoint,
+    QRect,
+    QTimer,
+    QUrl,
+    Qt,
+)
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -142,16 +150,17 @@ class MainWindow(QMainWindow):
         self._popup_timer.setInterval(380)
         self._popup_timer.timeout.connect(self._show_popup)
 
-        # 弹层只在鼠标停留的那一行范围内有效：一旦离开行（含挪到空白处、表头、其它行）
-        # 就立刻收起，不需要等鼠标进入弹层本身
+        # 弹层只在「这一行 + 中间通道 + 弹层本身」这块范围内有效：
+        # 鼠标从行里往弹层挪的时候会经过别的行，不能一离开那一行就关，
+        # 否则永远点不到候选。范围判定统一在 _cursor_in_popup_zone 里。
         self._popup_watch = QTimer(self)
-        self._popup_watch.setInterval(120)
+        self._popup_watch.setInterval(90)
         self._popup_watch.timeout.connect(self._watch_popup)
 
-        # 离开一行后的缓冲：够把鼠标挪进弹层点结果，但挪到空白处就会收起
+        # 离开范围后的缓冲：鼠标可能正从别的行上穿过去，给够时间
         self._leave_timer = QTimer(self)
         self._leave_timer.setSingleShot(True)
-        self._leave_timer.setInterval(300)
+        self._leave_timer.setInterval(400)
         self._leave_timer.timeout.connect(self._recheck_after_leave)
 
         # 会话自动保存：任何状态变化后 1.5 秒落盘一次
@@ -471,6 +480,14 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
 
+        # 多选：Ctrl+A 全选、Ctrl 点加选、Shift 点选一段、表格空白处可直接框选
+        self.btn_all = self._btn("全选", self._select_all_rows, ghost=True)
+        self.btn_invert = self._btn("反选", self._invert_selection, ghost=True)
+        self.btn_none = self._btn("取消选择", self._clear_selection, ghost=True)
+        for button in (self.btn_all, self.btn_invert, self.btn_none):
+            button.setToolTip("Ctrl+A 全选 · Ctrl 点加选 · Shift 点选一段 · 表格空白处拖动框选")
+            layout.addWidget(button)
+
         self.only_audio = QCheckBox("仅显示未写入")
         self.only_audio.stateChanged.connect(self._rebuild_table)
         layout.addWidget(self.only_audio)
@@ -497,6 +514,15 @@ class MainWindow(QMainWindow):
         self.table.row_hovered.connect(self._on_row_hovered)
         self.table.cellClicked.connect(self._on_cell_clicked)
         layout.addWidget(self.table, 1)
+
+        # 表格上的快捷键：全选 / 取消选择
+        for key, slot in (
+            ("Ctrl+A", self._select_all_rows),
+            ("Ctrl+Shift+A", self._clear_selection),
+        ):
+            shortcut = QShortcut(QKeySequence(key), self.table)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
 
         self.popup = CandidatePopup(self)
         self.popup.chosen.connect(self._on_popup_chosen)
@@ -1051,6 +1077,41 @@ class MainWindow(QMainWindow):
         if track is not None:
             self._show_track(track)
 
+    def _selected_tracks(self) -> List[Track]:
+        """表格里当前选中的那些歌（可能是多行，框选/Ctrl 点/Ctrl+A 都算）。"""
+        rows = getattr(self, "_visible", [])
+        picked = self.table.selectionModel().selectedRows() if rows else []
+        result: List[Track] = []
+        for index in sorted(picked, key=lambda m: m.row()):
+            row = index.row()
+            if 0 <= row < len(rows):
+                result.append(rows[row][1])
+        return result
+
+    def _select_all_rows(self) -> None:
+        if not self.table.rowCount():
+            return
+        self.table.selectAll()
+        self._say(f"已选中全部 {self.table.rowCount()} 首（Ctrl 点可加选，Shift 点可选一段）")
+
+    def _invert_selection(self) -> None:
+        rows = getattr(self, "_visible", [])
+        if not rows:
+            return
+        chosen = {t.path for t in self._selected_tracks()}
+        model = self.table.selectionModel()
+        selection = QItemSelection()
+        for row, (_index, track) in enumerate(rows):
+            if track.path in chosen:
+                continue
+            selection.select(self.table.model().index(row, 0), self.table.model().index(row, self.table.columnCount() - 1))
+        model.select(selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        self._say(f"已反选，当前选中 {len(self._selected_tracks())} 首")
+
+    def _clear_selection(self) -> None:
+        self.table.clearSelection()
+        self._say("已取消选择")
+
     def _track_at(self, index: int) -> Optional[Track]:
         if 0 <= index < len(self.tracks):
             return self.tracks[index]
@@ -1155,24 +1216,55 @@ class MainWindow(QMainWindow):
             self.cand_list.addItem(item)
 
     # ================================================================ 悬停候选
+    def _popup_zone(self) -> List[QRect]:
+        """鼠标算作「还在和候选打交道」的范围。
+
+        包含三块：这一行本身、弹层本身、以及两者之间的那段纵向通道
+        （弹层挂在行下方，鼠标往下挪的一瞬间会经过别的行，不能算离开）。
+        """
+        rects: List[QRect] = []
+        if not self.popup.isVisible():
+            return rects
+        pop = self.popup.frameGeometry()
+        rects.append(pop)
+        row = self._popup_row
+        if row < 0 or row >= self.table.rowCount():
+            return rects
+        local = self.table.row_rect(row)
+        if not local.isValid():
+            return rects
+        top_left = self.table.viewport().mapToGlobal(local.topLeft())
+        row_rect = QRect(top_left, local.size())
+        rects.append(row_rect)
+        left = max(row_rect.left(), pop.left())
+        right = min(row_rect.right(), pop.right())
+        if right > left:
+            top = min(row_rect.bottom(), pop.top()) - 4
+            bottom = max(row_rect.top(), pop.bottom()) + 4
+            rects.append(QRect(left, top, right - left, bottom - top))
+        return rects
+
+    def _cursor_in_popup_zone(self) -> bool:
+        cursor = QCursor.pos()
+        return any(rect.contains(cursor) for rect in self._popup_zone())
+
     def _on_row_hovered(self, row: int) -> None:
         previous = self._hover_row
         self._hover_row = row
         if row < 0:
             self._popup_timer.stop()
-            # 挪出表格了：给 300ms 缓冲，鼠标是往弹层里挪就留着，否则收起
-            if self.popup.isVisible():
+            # 挪出表格了：只有在弹层范围外才算离开，鼠标是往弹层里去就留着
+            if self.popup.isVisible() and not self._cursor_in_popup_zone():
                 self._candidate_leaving()
-            else:
-                self._hide_popup()
             return
         if row == self._popup_row and self.popup.isVisible():
             return
         self._popup_timer.stop()
         self._popup_timer.start()
         if previous != row and self.popup.isVisible():
-            # 换了一行，先把上一行的弹层收掉，避免两张重叠
-            self._hide_popup()
+            # 换了一行：别立刻关，给鼠标从这一行挪到弹层的时间
+            if not self._cursor_in_popup_zone():
+                self._candidate_leaving()
 
     def _show_popup(self) -> None:
         row = self._hover_row
@@ -1183,6 +1275,7 @@ class MainWindow(QMainWindow):
             return
         if not track.candidates:
             return
+        self._leave_timer.stop()
         self._popup_row = row
         # 弹层挂在这一行的外面（下方优先），不要压住这一行自己的信息
         local = self.table.row_rect(row)
@@ -1202,41 +1295,28 @@ class MainWindow(QMainWindow):
         self._popup_row = -1
 
     def _watch_popup(self) -> None:
-        """弹层只在某一首歌那一行的矩形范围内起作用。"""
+        """弹层只在「这一行 + 通道 + 弹层」这块范围里生效。"""
         if not self.popup.isVisible():
             self._popup_watch.stop()
             return
-        row = self._popup_row
-        if row < 0 or row >= self.table.rowCount():
+        if self._popup_row < 0:
             self._hide_popup()
             return
-        cursor = QCursor.pos()
-        # 鼠标已经挪进弹层（正在挑结果）就别收
-        if self.popup.geometry().contains(cursor):
+        if self._cursor_in_popup_zone():
+            self._leave_timer.stop()
             return
-        # 必须在那一行里；挪到空白、表头、别的行都算离开
-        local = self.table.viewport().mapFromGlobal(cursor)
-        rect = self.table.row_rect(row)
-        if not rect.isValid() or not rect.contains(local):
-            self._candidate_leaving()
+        self._candidate_leaving()
 
     def _candidate_leaving(self) -> None:
-        """离开行：给 300ms 缓冲判断「是往弹层去，还是随便挪到空白处」。"""
+        """离开范围：给 400ms 缓冲（鼠标穿过别的行去点候选的时间）。"""
         self._popup_watch.stop()
         self._leave_timer.start()
 
     def _recheck_after_leave(self) -> None:
-        """缓冲结束时再确认一次：进了弹层或回到行内就留着，否则立刻收起。"""
+        """缓冲结束时再确认一次：回到范围内就留着，否则收起。"""
         if not self.popup.isVisible():
             return
-        cursor = QCursor.pos()
-        if self.popup.geometry().contains(cursor):
-            self._popup_watch.start()
-            return
-        row = self._popup_row
-        local = self.table.viewport().mapFromGlobal(cursor)
-        rect = self.table.row_rect(row) if row >= 0 else QRect()
-        if rect.isValid() and rect.contains(local):
+        if self._cursor_in_popup_zone():
             self._popup_watch.start()
             return
         self._hide_popup()
@@ -1316,16 +1396,29 @@ class MainWindow(QMainWindow):
             f"已互换：歌名「{artist}」，歌手「{title}」"
         )
 
+    def _action_scope(self) -> tuple[list[Track], bool]:
+        """批量操作作用在哪些歌上。
+
+        表格里选中了就用选中的（框选/Ctrl 点多选都算），
+        一首都没选才用全部。返回 (歌曲列表, 是否只是选中部分)。
+        """
+        picked = self._selected_tracks()
+        if picked:
+            return picked, True
+        return list(self.tracks), False
+
     def _batch_match(self) -> None:
         if not self.tracks:
             QMessageBox.information(self, "提示", "先添加音乐文件。")
             return
         if self._match_worker is not None and self._match_worker.isRunning():
             return
-        targets = [t for t in self.tracks if t.has_metadata and t.status != "已写入"]
+        scope, partial = self._action_scope()
+        targets = [t for t in scope if t.has_metadata and t.status != "已写入"]
         if not targets:
+            hint = "选中的这些歌" if partial else ""
             QMessageBox.information(
-                self, "提示", "没有可匹配的歌曲，请先补全歌名和歌手。"
+                self, "提示", f"{hint}没有可匹配的歌曲，请先补全歌名和歌手。"
             )
             return
 
@@ -1535,10 +1628,12 @@ class MainWindow(QMainWindow):
 
     def _accept_all_top(self) -> None:
         """一键采纳每首歌的置顶候选，排队写入。"""
-        ready = [t for t in self.tracks if t.candidates and t.status != "已写入"]
+        scope, partial = self._action_scope()
+        ready = [t for t in scope if t.candidates and t.status != "已写入"]
         if not ready:
+            hint = "选中的这些歌" if partial else ""
             QMessageBox.information(
-                self, "提示", "还没有候选结果，先点「① 批量在线匹配」。"
+                self, "提示", f"{hint}还没有候选结果，先点「① 批量在线匹配」。"
             )
             return
         # 置顶结果和上次写进去的一模一样：跳过，不重复写
@@ -1655,14 +1750,17 @@ class MainWindow(QMainWindow):
         if not self.tracks:
             QMessageBox.information(self, "提示", "先添加音乐文件。")
             return
+        scope, partial = self._action_scope()
+        if partial:
+            self._say(f"只处理选中的 {len(scope)} 首")
         # 状态可能是上一轮留下的，先按磁盘刷新一遍，避免该写的不写、不该写的反复写
-        for track in self.tracks:
+        for track in scope:
             refresh_tag_state(track)
         # 先把同目录歌词/封面挂上（在线选过的不会被覆盖）
-        attach_local_lyrics_bulk(self.tracks, self.settings.lyric_mode)
-        attach_folder_covers(self.tracks, override=False)
+        attach_local_lyrics_bulk(scope, self.settings.lyric_mode)
+        attach_folder_covers(scope, override=False)
         ready = [
-            t for t in self.tracks
+            t for t in scope
             if (t.lyrics is not None) or (t.cover_bytes is not None)
         ]
         if not ready:
