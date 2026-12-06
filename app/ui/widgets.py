@@ -152,6 +152,17 @@ class MatchTable(QTableWidget):
             event.acceptProposedAction()
 
     # ---------------------------------------------------------------- 悬停
+    def row_rect(self, row: int) -> QRect:
+        """返回某行在 viewport 坐标系里的矩形（用于判断鼠标是否还在这一行上）。"""
+        if row < 0 or row >= self.rowCount():
+            return QRect()
+        first = self.visualRect(self.model().index(row, 0))
+        last = self.visualRect(self.model().index(row, self.columnCount() - 1))
+        if not first.isValid() or not last.isValid():
+            return QRect()
+        right = min(last.right(), self.viewport().width() - 1)
+        return QRect(first.left(), first.top(), max(0, right - first.left()), first.height())
+
     def eventFilter(self, obj, event) -> bool:
         if obj is self.viewport():
             if event.type() == QEvent.MouseMove:
@@ -159,8 +170,7 @@ class MatchTable(QTableWidget):
                 row = index.row() if index.isValid() else -1
                 if row != self._hover_row:
                     self._hover_row = row
-                    if row >= 0:
-                        self.row_hovered.emit(row)
+                    self.row_hovered.emit(row)
             elif event.type() == QEvent.Leave:
                 self._hover_row = -1
                 self.row_hovered.emit(-1)

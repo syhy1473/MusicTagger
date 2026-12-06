@@ -92,6 +92,8 @@ class Track:
     chosen: Optional[Any] = None                          # Optional[SongHit]
     match_note: str = ""
     meta_from_file: bool = False   # 歌名/歌手是否来自文件名猜测
+    # 搜到了结果，但没有一条时长对得上（多半是歌名歌手反了），界面上闪一闪提醒
+    duration_mismatch: bool = False
     # 处理状态
     status: str = "待处理"
     error: str = ""
@@ -244,7 +246,26 @@ class Track:
 
         if self.match_state == MATCH_NONE:
             detail = self.match_note or "所有音源都没搜到"
-            items.append(("error", f"没有匹配到结果：{detail}。可以换个写法填歌名，或在音源设置里多开几个来源。"))
+            if self.duration_mismatch:
+                items.append(
+                    (
+                        "error",
+                        f"搜到了结果，但没有一条时长对得上（{detail}）。"
+                        "最常见的原因是歌名和歌手读取时反了 —— "
+                        "点详情区的 ⇄ 互换再匹配一次。",
+                    )
+                )
+            else:
+                items.append(("error", f"没有匹配到结果：{detail}。可以换个写法填歌名，或在音源设置里多开几个来源。"))
+
+        if self.duration_mismatch and self.match_state != MATCH_NONE:
+            items.append(
+                (
+                    "warn",
+                    "这次搜到的结果时长都对不上，已全部排除。"
+                    "如果歌名和歌手是反的，点详情区的 ⇄ 互换再匹配。",
+                )
+            )
 
         if self.match_state == MATCH_CHOSEN and self.chosen is not None:
             gap = 0.0

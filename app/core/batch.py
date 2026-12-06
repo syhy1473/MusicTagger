@@ -53,6 +53,20 @@ def refresh_tag_state(track: Track, path: Optional[Path] = None) -> None:
         track.artist = snap.artist
 
 
+def chosen_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
+    """标签里该写的歌名与歌手。
+
+    写入的歌手名和文件歌名都取自选中的匹配结果，而不是文件自带的信息 ——
+    自带信息常常是「未知歌手」，读出来没用。
+    """
+    hit = track.chosen
+    if hit is None:
+        return None, None
+    title = str(getattr(hit, "title", "") or "").strip()
+    artist = str(getattr(hit, "artist", "") or "").strip()
+    return (title or None, artist or None)
+
+
 def scan_folder(folder, recurse: bool = True) -> List[Path]:
     """扫描目录里的音频文件。"""
     folder = Path(folder)
@@ -221,6 +235,53 @@ def materialize_target(track: Track) -> Path:
     return dest
 
 
+_UNSAFE_NAME = '\\/:*?"<>|'
+
+
+def safe_name(text: str) -> str:
+    """把歌曲名变成合法的 Windows 文件名。"""
+    cleaned = "".join("_" if ch in _UNSAFE_NAME or ord(ch) < 32 else ch for ch in text)
+    cleaned = cleaned.strip().strip(".")
+    return cleaned or "未命名"
+
+
+def rename_to_title(track: Track, target: Path, title: str) -> Optional[Path]:
+    """把文件改成只用歌名命名，返回新路径（没改则返回原路径）。
+
+    只改文件名，目录不变。目标已存在时加序号，绝不覆盖别的文件。
+    """
+    title = (title or "").strip()
+    if not title:
+        return target
+    wanted = safe_name(title)
+    if wanted.lower() == target.stem.lower():
+        return target
+    suffix = target.suffix
+    dest = target.with_name(wanted + suffix)
+    n = 2
+    while dest.exists() and dest.resolve() != target.resolve():
+        dest = target.with_name(f"{wanted} ({n}){suffix}")
+        n += 1
+    if dest.resolve() == target.resolve():
+        return target
+    try:
+        target.rename(dest)
+    except OSError:
+        return target
+    return dest
+
+
+def sync_after_rename(track: Track, old: Path, new: Path) -> None:
+    """改名后把 Track 里的路径字段同步过去，界面和后续操作才不会指向旧文件。"""
+    if old == new:
+        return
+    if track.out_path is not None and track.out_path == old:
+        track.out_path = new
+    elif track.path == old:
+        # 原地写入：改的就是源文件本身
+        track.path = new
+
+
 def apply_pending(
     tracks: Sequence[Track],
     progress: Optional[Callable[[int, int, Track], None]] = None,
@@ -242,11 +303,23 @@ def apply_pending(
         try:
             cover = (track.cover_bytes, track.cover_mime) if track.cover_bytes else None
             target = materialize_target(track)
-            write_tags(target, lyrics=track.lyrics, cover=cover)
+            # 歌名/歌手优先用选中结果的，音乐软件里才不会显示「未知歌手」
+            meta = chosen_meta(track)
+            write_tags(
+                target,
+                lyrics=track.lyrics,
+                cover=cover,
+                title=meta[0],
+                artist=meta[1],
+            )
             track.status = "已写入"
             # 写完以磁盘为准回读一次，别凭内存猜「有/无」
             refresh_tag_state(track, target)
             track.error = ""
+            # 文件名只留歌名
+            if meta[0]:
+                new_path = rename_to_title(track, target, meta[0])
+                sync_after_rename(track, target, new_path)
             result.success += 1
         except Exception as exc:
             track.status = "失败"

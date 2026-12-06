@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 import mutagen
-from mutagen.id3 import APIC, ID3, USLT, ID3NoHeaderError
+from mutagen.id3 import APIC, TIT2, TPE1, ID3, USLT, ID3NoHeaderError
 from mutagen.flac import FLAC, Picture
 from mutagen.mp4 import MP4, MP4Cover
 from mutagen.mp3 import MP3
@@ -459,7 +459,13 @@ def _atomic_rewrite(path: Path, writer) -> None:
             _restore_readonly(path)
 
 
-def _write_mp3(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[bytes, str]]) -> None:
+def _write_mp3(
+    tmp_path: Path,
+    lyrics: Optional[str],
+    cover: Optional[tuple[bytes, str]],
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
+) -> None:
     try:
         tags = ID3(str(tmp_path))
     except ID3NoHeaderError:
@@ -473,10 +479,22 @@ def _write_mp3(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[byte
         data, mime = cover
         tags.delall("APIC")
         tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
+    if title is not None:
+        tags.delall("TIT2")
+        tags.add(TIT2(encoding=3, text=title))
+    if artist is not None:
+        tags.delall("TPE1")
+        tags.add(TPE1(encoding=3, text=artist))
     tags.save(str(tmp_path), v2_version=3)
 
 
-def _write_flac(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[bytes, str]]) -> None:
+def _write_flac(
+    tmp_path: Path,
+    lyrics: Optional[str],
+    cover: Optional[tuple[bytes, str]],
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
+) -> None:
     audio = FLAC(str(tmp_path))
     if lyrics is not None:
         audio["LYRICS"] = [lyrics]
@@ -494,10 +512,20 @@ def _write_flac(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[byt
         pic.data = data
         pic.width, pic.height, pic.depth = _probe_image_size(data)
         audio.add_picture(pic)
+    if title is not None:
+        audio["TITLE"] = [title]
+    if artist is not None:
+        audio["ARTIST"] = [artist]
     audio.save()
 
 
-def _write_m4a(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[bytes, str]]) -> None:
+def _write_m4a(
+    tmp_path: Path,
+    lyrics: Optional[str],
+    cover: Optional[tuple[bytes, str]],
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
+) -> None:
     audio = MP4(str(tmp_path))
     if audio.tags is None:
         audio.add_tags()
@@ -507,6 +535,10 @@ def _write_m4a(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[byte
         data, mime = cover
         fmt = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
         audio["covr"] = [MP4Cover(data, imageformat=fmt)]
+    if title is not None:
+        audio["\xa9nam"] = [title]
+    if artist is not None:
+        audio["\xa9ART"] = [artist]
     audio.save()
 
 
@@ -526,13 +558,16 @@ def write_tags(
     path,
     lyrics: Optional[str] = None,
     cover: Optional[tuple[bytes, str]] = None,
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
 ) -> None:
-    """给单个文件写入歌词与封面。
+    """给单个文件写入歌词、封面，以及歌名/歌手。
 
-    lyrics 为 None 表示不动歌词；cover 为 None 表示不动封面。
+    lyrics 为 None 表示不动歌词；cover 为 None 表示不动封面；
+    title/artist 为 None 表示不动这两个字段。
     """
     path = Path(path)
-    if lyrics is None and cover is None:
+    if lyrics is None and cover is None and title is None and artist is None:
         return
     kind = guessed_format(path)
     if not kind:
@@ -540,20 +575,26 @@ def write_tags(
 
     def _writer(tmp: Path) -> None:
         if kind == "mp3":
-            _write_mp3(tmp, lyrics, cover)
+            _write_mp3(tmp, lyrics, cover, title, artist)
         elif kind == "flac":
-            _write_flac(tmp, lyrics, cover)
+            _write_flac(tmp, lyrics, cover, title, artist)
         elif kind == "m4a":
-            _write_m4a(tmp, lyrics, cover)
+            _write_m4a(tmp, lyrics, cover, title, artist)
         elif kind == "ogg":
-            _write_ogg(tmp, lyrics, cover)
+            _write_ogg(tmp, lyrics, cover, title, artist)
         else:
             raise ValueError(f"{FORMAT_LABELS_FULL.get(kind, kind)} 暂不支持写入标签")
 
     _atomic_rewrite(path, _writer)
 
 
-def _write_ogg(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[bytes, str]]) -> None:
+def _write_ogg(
+    tmp_path: Path,
+    lyrics: Optional[str],
+    cover: Optional[tuple[bytes, str]],
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
+) -> None:
     import base64
 
     from mutagen.oggopus import OggOpus
@@ -576,4 +617,8 @@ def _write_ogg(tmp_path: Path, lyrics: Optional[str], cover: Optional[tuple[byte
         pic.desc = "Cover"
         pic.data = data
         audio[key] = [base64.b64encode(pic.write()).decode("ascii")]
+    if title is not None:
+        audio["TITLE"] = [title]
+    if artist is not None:
+        audio["ARTIST"] = [artist]
     audio.save()

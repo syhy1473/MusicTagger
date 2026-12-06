@@ -244,6 +244,7 @@ class BatchMatchWorker(QThread):
                 break
             note = ""
             hits: list = []
+            track.duration_mismatch = False
             try:
                 if track.needs_manual:
                     note = "缺歌名或歌手"
@@ -288,6 +289,8 @@ class BatchMatchWorker(QThread):
                             if dropped
                             else "没有足够相近的结果"
                         )
+                    # 有搜索结果但全被时长挡掉：多半是歌名歌手读反了，界面上要闪一下提醒
+                    track.duration_mismatch = bool(raw_hits and dropped and not hits)
             except Exception as exc:
                 note = f"{type(exc).__name__}: {exc}"
             track.candidates = list(hits)
@@ -325,7 +328,7 @@ class ApplyHitWorker(QThread):
         self._keep_cover = keep_existing_cover
 
     def run(self) -> None:
-        from .batch import materialize_target
+        from .batch import chosen_meta, materialize_target, rename_to_title, sync_after_rename
         from .lyrics import tidy_lyrics
         from .tagger import friendly_write_error, guess_cover_mime, write_tags
 
@@ -363,7 +366,14 @@ class ApplyHitWorker(QThread):
 
             self.progress.emit("正在写入标签…")
             target = materialize_target(track)
-            write_tags(target, lyrics=text, cover=cover)
+            meta = chosen_meta(track)
+            write_tags(
+                target,
+                lyrics=text,
+                cover=cover,
+                title=meta[0],
+                artist=meta[1],
+            )
 
             track.lyrics = text
             track.lyrics_source = f"在线·{hit.platform}"
@@ -374,6 +384,12 @@ class ApplyHitWorker(QThread):
             track.chosen = hit
             track.status = "已写入"
             track.error = ""
+            track.duration_mismatch = False
+            # 文件名只留歌名，音乐软件里不会显示成「歌名 - 未知歌手」
+            if meta[0]:
+                new_path = rename_to_title(track, target, meta[0])
+                sync_after_rename(track, target, new_path)
+                target = new_path
             # 以刚写入的那个文件为准回读，别凭内存猜「有/无」
             from .batch import refresh_tag_state
 

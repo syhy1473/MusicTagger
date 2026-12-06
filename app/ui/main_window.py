@@ -142,11 +142,30 @@ class MainWindow(QMainWindow):
         self._popup_timer.setInterval(380)
         self._popup_timer.timeout.connect(self._show_popup)
 
+        # 弹层只在鼠标停留的那一行范围内有效：一旦离开行（含挪到空白处、表头、其它行）
+        # 就立刻收起，不需要等鼠标进入弹层本身
+        self._popup_watch = QTimer(self)
+        self._popup_watch.setInterval(120)
+        self._popup_watch.timeout.connect(self._watch_popup)
+
+        # 离开一行后的缓冲：够把鼠标挪进弹层点结果，但挪到空白处就会收起
+        self._leave_timer = QTimer(self)
+        self._leave_timer.setSingleShot(True)
+        self._leave_timer.setInterval(300)
+        self._leave_timer.timeout.connect(self._recheck_after_leave)
+
         # 会话自动保存：任何状态变化后 1.5 秒落盘一次
         self._session_timer = QTimer(self)
         self._session_timer.setSingleShot(True)
         self._session_timer.setInterval(1500)
         self._session_timer.timeout.connect(self._save_session)
+
+        # 歌名/歌手闪一闪：提示「搜到的结果时长全对不上，多半是名字读反了」
+        self._flash_on = False
+        self._flash_left = 0
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setInterval(460)
+        self._flash_timer.timeout.connect(self._tick_flash)
 
         QTimer.singleShot(200, self._load_plugins)
         QTimer.singleShot(400, self._restore_session)
@@ -926,6 +945,8 @@ class MainWindow(QMainWindow):
             idx_item.setForeground(QColor("#5f7288"))
             self.table.setItem(row, COL_INDEX, idx_item)
 
+            flash = self._flash_color(track)
+            title_normal = "#8b98ab" if not track.title else "#dbe3f0"
             title_item = QTableWidgetItem(track.title or track.path.stem)
             tip = [str(track.path)]
             if track.is_copy:
@@ -934,17 +955,31 @@ class MainWindow(QMainWindow):
                 tip.append(track.match_note)
             if track.error:
                 tip.append(track.error)
+            if track.duration_mismatch:
+                tip.append("搜到的结果时长全都对不上，多半是歌名和歌手反了，点 ⇄ 互换再匹配")
             title_item.setToolTip("\n".join(tip))
-            if not track.title:
-                title_item.setForeground(QColor("#8b98ab"))
+            title_item.setData(Qt.UserRole + 1, title_normal)
+            title_item.setForeground(QColor(flash or title_normal))
+            if flash:
+                bold = title_item.font()
+                bold.setBold(True)
+                title_item.setFont(bold)
             self.table.setItem(row, COL_TITLE, title_item)
 
+            artist_normal = "#8b98ab" if not track.artist else (
+                "#e2b64e" if track.meta_from_file else "#dbe3f0"
+            )
             artist_item = QTableWidgetItem(track.artist or "—")
-            if not track.artist:
-                artist_item.setForeground(QColor("#8b98ab"))
-            if track.meta_from_file:
+            if track.duration_mismatch:
+                artist_item.setToolTip("搜到的结果时长全都对不上，多半是歌名和歌手反了，点 ⇄ 互换再匹配")
+            elif track.meta_from_file:
                 artist_item.setToolTip("取自文件名，请确认")
-                artist_item.setForeground(QColor("#e2b64e"))
+            artist_item.setData(Qt.UserRole + 1, artist_normal)
+            artist_item.setForeground(QColor(flash or artist_normal))
+            if flash:
+                bold = artist_item.font()
+                bold.setBold(True)
+                artist_item.setFont(bold)
             self.table.setItem(row, COL_ARTIST, artist_item)
 
             dur_item = QTableWidgetItem(format_duration(track.duration))
@@ -983,7 +1018,7 @@ class MainWindow(QMainWindow):
             warn_item = QTableWidgetItem(warn_value)
             warn_item.setTextAlignment(Qt.AlignCenter)
             warn_item.setForeground(QColor(warn_color))
-            warn_item.setToolTip(warn_tooltip(track))
+            # 警告列不做悬停预览：那样会和候选弹层同时冒出来互相打架，只能点击查看
             if warn_value:
                 font = warn_item.font()
                 font.setBold(True)
@@ -1121,14 +1156,23 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 悬停候选
     def _on_row_hovered(self, row: int) -> None:
+        previous = self._hover_row
         self._hover_row = row
         if row < 0:
             self._popup_timer.stop()
+            # 挪出表格了：给 300ms 缓冲，鼠标是往弹层里挪就留着，否则收起
+            if self.popup.isVisible():
+                self._candidate_leaving()
+            else:
+                self._hide_popup()
             return
         if row == self._popup_row and self.popup.isVisible():
             return
         self._popup_timer.stop()
         self._popup_timer.start()
+        if previous != row and self.popup.isVisible():
+            # 换了一行，先把上一行的弹层收掉，避免两张重叠
+            self._hide_popup()
 
     def _show_popup(self) -> None:
         row = self._hover_row
@@ -1141,6 +1185,54 @@ class MainWindow(QMainWindow):
             return
         self._popup_row = row
         self.popup.show_for(track, QCursor.pos())
+        self._popup_watch.start()
+
+    def _hide_popup(self) -> None:
+        self._leave_timer.stop()
+        self._popup_watch.stop()
+        if self.popup.isVisible():
+            self.popup.hide()
+        self._popup_row = -1
+
+    def _watch_popup(self) -> None:
+        """弹层只在某一首歌那一行的矩形范围内起作用。"""
+        if not self.popup.isVisible():
+            self._popup_watch.stop()
+            return
+        row = self._popup_row
+        if row < 0 or row >= self.table.rowCount():
+            self._hide_popup()
+            return
+        cursor = QCursor.pos()
+        # 鼠标已经挪进弹层（正在挑结果）就别收
+        if self.popup.geometry().contains(cursor):
+            return
+        # 必须在那一行里；挪到空白、表头、别的行都算离开
+        local = self.table.viewport().mapFromGlobal(cursor)
+        rect = self.table.row_rect(row)
+        if not rect.isValid() or not rect.contains(local):
+            self._candidate_leaving()
+
+    def _candidate_leaving(self) -> None:
+        """离开行：给 300ms 缓冲判断「是往弹层去，还是随便挪到空白处」。"""
+        self._popup_watch.stop()
+        self._leave_timer.start()
+
+    def _recheck_after_leave(self) -> None:
+        """缓冲结束时再确认一次：进了弹层或回到行内就留着，否则立刻收起。"""
+        if not self.popup.isVisible():
+            return
+        cursor = QCursor.pos()
+        if self.popup.geometry().contains(cursor):
+            self._popup_watch.start()
+            return
+        row = self._popup_row
+        local = self.table.viewport().mapFromGlobal(cursor)
+        rect = self.table.row_rect(row) if row >= 0 else QRect()
+        if rect.isValid() and rect.contains(local):
+            self._popup_watch.start()
+            return
+        self._hide_popup()
 
     def _visible_track_index(self, row: int) -> int:
         rows = getattr(self, "_visible", [])
@@ -1152,6 +1244,7 @@ class MainWindow(QMainWindow):
         track = self._track_at(self._visible_track_index(self._popup_row))
         if track is None:
             return
+        self._hide_popup()
         self._apply_candidate(track, candidate_index)
 
     def _on_candidate_clicked(self, item: QListWidgetItem) -> None:
@@ -1273,7 +1366,49 @@ class MainWindow(QMainWindow):
         self._rebuild_table()
         self._update_stats()
         self.progress_text.setText(f"匹配完成：{ok} 首有候选，{empty} 首无结果")
-        self._say("把鼠标移到某首歌上，点候选里的任意一条即可写入")
+        flipped = sum(1 for t in self.tracks if t.duration_mismatch)
+        if flipped:
+            self._start_flash()
+            self._say(
+                f"{flipped} 首歌搜到的结果时长全对不上，歌名和歌手可能反了（已闪动标出）"
+            )
+        else:
+            self._say("把鼠标移到某首歌上，点候选里的任意一条即可写入")
+
+    # ------------------------------------------------------------ 闪烁提示
+    def _start_flash(self, rounds: int = 6) -> None:
+        self._flash_left = rounds
+        self._flash_on = False
+        self._flash_timer.start()
+        self._tick_flash()
+
+    def _tick_flash(self) -> None:
+        if self._flash_left <= 0:
+            self._flash_timer.stop()
+            self._flash_on = False
+            self._repaint_flash()
+            return
+        self._flash_on = not self._flash_on
+        self._flash_left -= 1
+        self._repaint_flash()
+
+    def _repaint_flash(self) -> None:
+        """只改歌名/歌手两格的颜色，不重建整张表，免得卡。"""
+        for row, (_index, track) in enumerate(getattr(self, "_visible", [])):
+            if not track.duration_mismatch:
+                continue
+            flash = self._flash_color(track)
+            for col in (COL_TITLE, COL_ARTIST):
+                item = self.table.item(row, col)
+                if item is None:
+                    continue
+                normal = item.data(Qt.UserRole + 1) or "#dbe3f0"
+                item.setForeground(QColor(flash or normal))
+
+    def _flash_color(self, track: Track) -> str:
+        if not track.duration_mismatch or not getattr(self, "_flash_on", False):
+            return ""
+        return "#ffd166"
 
     def _match_current(self) -> None:
         track = self._track_at(self._current_row)
