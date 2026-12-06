@@ -365,7 +365,7 @@ class ApplyHitWorker(QThread):
         self._keep_cover = keep_existing_cover
 
     def run(self) -> None:
-        from .batch import chosen_meta, materialize_target, rename_to_title, sync_after_rename
+        from .batch import materialize_target, rename_to_title, resolve_meta, sync_after_rename
         from .lyrics import tidy_lyrics
         from .tagger import friendly_write_error, guess_cover_mime, write_tags
 
@@ -411,7 +411,7 @@ class ApplyHitWorker(QThread):
 
             self.progress.emit("正在写入标签…")
             target = materialize_target(track)
-            meta = chosen_meta(track)
+            meta = resolve_meta(track)
             write_tags(
                 target,
                 lyrics=text,

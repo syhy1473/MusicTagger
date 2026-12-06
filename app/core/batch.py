@@ -14,7 +14,7 @@ from .lyrics import (
     read_lyric_file,
     tidy_lyrics,
 )
-from .models import ENABLED_EXTENSIONS, Track, format_label
+from .models import ENABLED_EXTENSIONS, Track, format_label, guess_from_filename
 from .tagger import (
     find_cover_in_folder,
     format_mismatch,
@@ -56,15 +56,33 @@ def refresh_tag_state(track: Track, path: Optional[Path] = None) -> None:
 def chosen_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
     """标签里该写的歌名与歌手。
 
-    写入的歌手名和文件歌名都取自选中的匹配结果，而不是文件自带的信息 ——
-    自带信息常常是「未知歌手」，读出来没用。
+    优先用选中的匹配结果 —— 文件自带的信息常常是「未知歌手」，读出来没用。
+    没有选中候选时（比如只挂了同目录的 .lrc 就点写入），
+    退回到这首歌自己的歌名/歌手（可能来自标签、手动填写或文件名）。
     """
     hit = track.chosen
-    if hit is None:
-        return None, None
-    title = str(getattr(hit, "title", "") or "").strip()
-    artist = str(getattr(hit, "artist", "") or "").strip()
+    title = str(getattr(hit, "title", "") or "").strip() if hit is not None else ""
+    artist = str(getattr(hit, "artist", "") or "").strip() if hit is not None else ""
+    if not title:
+        title = (track.title or "").strip()
+    if not artist:
+        artist = (track.artist or "").strip()
     return (title or None, artist or None)
+
+
+def resolve_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
+    """最终要写进标签的歌名与歌手。
+
+    在 chosen_meta 之上再加一层兜底：候选没有、标签也没有时，
+    从文件名里猜一次。否则写进去是空的，音乐软件里就显示「未知歌手」。
+    """
+    title, artist = chosen_meta(track)
+    if title and artist:
+        return title, artist
+    guess_title, guess_artist = guess_from_filename(track.path)
+    title = title or guess_title or None
+    artist = artist or guess_artist or None
+    return title, artist
 
 
 def scan_folder(folder, recurse: bool = True) -> List[Path]:
@@ -313,7 +331,7 @@ def apply_pending(
             cover = (track.cover_bytes, track.cover_mime) if track.cover_bytes else None
             target = materialize_target(track)
             # 歌名/歌手优先用选中结果的，音乐软件里才不会显示「未知歌手」
-            meta = chosen_meta(track)
+            meta = resolve_meta(track)
             write_tags(
                 target,
                 lyrics=track.lyrics,

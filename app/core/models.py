@@ -86,10 +86,10 @@ def guess_from_filename(path) -> tuple[str, str]:
     parts = [p.strip() for p in _SPLIT_NAME.split(stem) if p.strip()]
     if len(parts) == 2:
         left, right = parts
-        # 常见命名是「歌名 - 歌手」，也常见「歌手 - 歌名」。
-        # 用长度启发：中文歌名通常 1~8 字，歌手名 2~5 字，难以区分，
-        # 因此返回 (右, 左) = 歌名在前，交给用户确认。
-        return right, left
+        # 绝大多数下载来的文件是「歌名 - 歌手」。
+        # 少数是反过来的，猜错了也没关系：界面会把推测出来的名字标成橙色，
+        # 匹配时也会自动对调再试一次；用户还能点 ⇄ 一键互换。
+        return left, right
     return "", ""
 
 

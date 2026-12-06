@@ -40,11 +40,12 @@ def wait_write(app, win, rounds: int = 400) -> None:
 
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
+    # 上一轮跑完会留下改名后的副本（歌名.mp3 等），整目录清掉才不会互相干扰
+    if WORK.exists():
+        shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True, exist_ok=True)
     src = ROOT / ".tmp" / "samples" / "01-test.mp3"
     path = WORK / "01-test.mp3"
-    if path.exists():
-        path.unlink()
     shutil.copy2(src, path)
 
     win = MainWindow()
@@ -66,8 +67,11 @@ def main() -> int:
     pump(app, 30)
     assert track.status == "已写入", track.status
     assert track.written_sig, "写完应当记下指纹"
+    # 写完会把文件名改成歌名，后续一律用 track.path
+    path = track.path
+    assert path.exists(), f"文件应当还在：{path}"
     first_mtime = path.stat().st_mtime
-    print(f"第一次写入：状态={track.status} 有指纹={bool(track.written_sig)}")
+    print(f"第一次写入：状态={track.status} 有指纹={bool(track.written_sig)} 文件={path.name}")
 
     # 第二次：应当被拦下，弹警告，不进入写入
     called = {"box": 0}
@@ -90,7 +94,7 @@ def main() -> int:
     assert path.stat().st_mtime == first_mtime, "文件不该被再次改写"
     print("[OK] 写完再点一次：弹出警告，文件没有被再次改写")
 
-    # 内容改了之后可以再写
+    # 内容改了之后可以再写（写完文件名会变成歌名，后续要跟 track.path 走）
     track.lyrics = LYRIC + "\n[00:05.00]第三行"
     track.mark_touched()
     win._current_row = 0
@@ -99,7 +103,9 @@ def main() -> int:
     pump(app, 30)
     from app.core.tagger import read_lyrics_text
 
-    text = read_lyrics_text(path)
+    target = track.path
+    assert target.exists(), f"写完应当还在：{target}"
+    text = read_lyrics_text(target)
     assert "第三行" in text, text
     print("[OK] 内容改过之后可以正常重写")
 

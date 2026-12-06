@@ -73,7 +73,8 @@ def case_apply_skips() -> None:
     assert third.success == 1, third.success
     from app.core.tagger import read_lyrics_text
 
-    text = read_lyrics_text(path)
+    # 写完会把文件改成「歌名」，所以要跟着 track.path 走，不能用旧路径
+    text = read_lyrics_text(track.path)
     assert "第三行" in text, text
     print("[OK] 内容改了之后能正常重写")
 

@@ -64,9 +64,14 @@ def case_chosen_meta() -> None:
     assert (title, artist) == ("候选歌名", "候选歌手"), (title, artist)
     print(f"  文件里={track.title}/{track.artist}  候选={title}/{artist}")
 
-    blank = Track(path=WORK / "y.mp3", title="只有文件信息")
-    assert chosen_meta(blank) == (None, None)
-    print("  没有选中候选时返回 (None, None)，不会覆盖原标签")
+    # 没有选中候选时，回退用它自己的歌名歌手 —— 否则音乐软件里还是「未知歌手」
+    blank = Track(path=WORK / "y.mp3", title="文件里的歌名", artist="文件里的歌手")
+    assert chosen_meta(blank) == ("文件里的歌名", "文件里的歌手")
+    print("  没有选中候选时用文件里的歌名歌手，不留空")
+
+    empty = Track(path=WORK / "z.mp3")
+    assert chosen_meta(empty) == (None, None)
+    print("  两者都空时返回 (None, None)，不写空标签")
 
 
 def case_rename() -> None:
