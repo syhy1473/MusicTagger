@@ -68,19 +68,20 @@ class MatchTable(QTableWidget):
         header = self.horizontalHeader()
         header.setSectionResizeMode(COL_MARK, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_INDEX, QHeaderView.Fixed)
-        header.setSectionResizeMode(COL_TITLE, QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_ARTIST, QHeaderView.Interactive)
+        # 歌名固定 240，剩余宽度给歌手，避免歌名把整行撑太长
+        header.setSectionResizeMode(COL_TITLE, QHeaderView.Interactive)
+        header.setSectionResizeMode(COL_ARTIST, QHeaderView.Stretch)
         header.setSectionResizeMode(COL_DURATION, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_FORMAT, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_CAND, QHeaderView.Fixed)
         header.setSectionResizeMode(COL_STATE, QHeaderView.Fixed)
         self.setColumnWidth(COL_MARK, 30)
-        self.setColumnWidth(COL_INDEX, 44)
-        self.setColumnWidth(COL_ARTIST, 150)
-        self.setColumnWidth(COL_DURATION, 62)
-        self.setColumnWidth(COL_FORMAT, 62)
-        self.setColumnWidth(COL_CAND, 84)
-        self.setColumnWidth(COL_STATE, 96)
+        self.setColumnWidth(COL_INDEX, 40)
+        self.setColumnWidth(COL_TITLE, 240)
+        self.setColumnWidth(COL_DURATION, 58)
+        self.setColumnWidth(COL_FORMAT, 58)
+        self.setColumnWidth(COL_CAND, 76)
+        self.setColumnWidth(COL_STATE, 150)
         header.setHighlightSections(False)
 
         self._border_rows: set[int] = set()
@@ -432,3 +433,46 @@ def format_duration(seconds: float) -> str:
         return "--:--"
     total = int(seconds)
     return f"{total // 60}:{total % 60:02d}"
+
+
+def lyric_tag(track: Track) -> tuple[str, str]:
+    """歌词状态：("有", 颜色) 或 ("无", 颜色)。"""
+    if track.lyrics or track.has_lyrics:
+        return "有", "#57d38c"
+    return "无", "#5f7288"
+
+
+def cover_tag(track: Track) -> tuple[str, str]:
+    """封面状态：("有", 颜色) 或 ("无", 颜色)。"""
+    if track.cover_bytes or track.has_cover:
+        return "有", "#57d38c"
+    return "无", "#5f7288"
+
+
+def status_cell(track: Track, busy: str = "") -> tuple[str, str]:
+    """状态列：匹配状态 + 歌词/封面有无。返回 (文字, 颜色)。"""
+    state = state_text(track, busy)
+    lyric, _ = lyric_tag(track)
+    cover, _ = cover_tag(track)
+    text = f"{state} · 词{lyric}图{cover}"
+    if busy:
+        color = "#9fdcff"
+    elif track.status == "失败":
+        color = "#f07171"
+    elif track.status == "已写入" or track.match_state == MATCH_DONE:
+        color = "#57d38c"
+    elif track.match_state == MATCH_NEED:
+        color = "#f0a04a"
+    elif track.match_state == MATCH_NONE:
+        color = "#8b98ab"
+    else:
+        color = "#6c7f99"
+    return text, color
+
+
+def status_tooltip(track: Track) -> str:
+    """状态列的悬停说明。"""
+    lines = [f"匹配状态：{state_text(track)}", f"歌词：{track.lyrics_state}", f"封面：{track.cover_state}"]
+    if track.error:
+        lines.append(f"错误：{track.error}")
+    return "\n".join(lines)

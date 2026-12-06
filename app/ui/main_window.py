@@ -42,6 +42,12 @@ from ..core.batch import (
 )
 from ..core.config import Settings, default_plugin_dir, load_settings, save_settings
 from ..core.lyrics import lyrics_line_count, tidy_lyrics
+from ..core.session import (
+    clear_session,
+    diff_with_disk,
+    load_session,
+    save_session,
+)
 from ..core.models import (
     MATCH_AUTO,
     MATCH_CHOSEN,
@@ -80,6 +86,8 @@ from .widgets import (
     mark_color,
     mark_text,
     state_text,
+    status_cell,
+    status_tooltip,
 )
 
 BUSY_MATCHING = "搜索中…"
@@ -123,7 +131,14 @@ class MainWindow(QMainWindow):
         self._popup_timer.setInterval(380)
         self._popup_timer.timeout.connect(self._show_popup)
 
+        # 会话自动保存：任何状态变化后 1.5 秒落盘一次
+        self._session_timer = QTimer(self)
+        self._session_timer.setSingleShot(True)
+        self._session_timer.setInterval(1500)
+        self._session_timer.timeout.connect(self._save_session)
+
         QTimer.singleShot(200, self._load_plugins)
+        QTimer.singleShot(400, self._restore_session)
 
     # ================================================================ 界面
     def _build_ui(self) -> None:
@@ -864,25 +879,17 @@ class MainWindow(QMainWindow):
             cand_item.setForeground(QColor("#9fdcff" if track.candidates else "#5f7288"))
             self.table.setItem(row, COL_CAND, cand_item)
 
-            state_item = QTableWidgetItem(state_text(track, busy))
+            state_value, state_color = status_cell(track, busy)
+            state_item = QTableWidgetItem(state_value)
             state_item.setTextAlignment(Qt.AlignCenter)
-            color = "#6c7f99"
-            if busy:
-                color = "#9fdcff"
-            elif track.status == "失败":
-                color = "#f07171"
-            elif track.status == "已写入" or track.match_state == MATCH_DONE:
-                color = "#57d38c"
-            elif track.match_state == MATCH_NEED:
-                color = "#f0a04a"
-            elif track.match_state == MATCH_NONE:
-                color = "#8b98ab"
-            state_item.setForeground(QColor(color))
+            state_item.setForeground(QColor(state_color))
+            state_item.setToolTip(status_tooltip(track))
             self.table.setItem(row, COL_STATE, state_item)
 
         self.table.set_border_rows(border_rows)
         self.table.setUpdatesEnabled(True)
         self._visible = rows
+        self._queue_save()
 
     def _refresh_row(self, track_index: int) -> None:
         for row, (index, _track) in enumerate(getattr(self, "_visible", [])):
@@ -1393,8 +1400,86 @@ class MainWindow(QMainWindow):
                     worker.cancel()
                 worker.requestInterruption()
                 worker.wait(2500)
+        self._save_session()
         try:
             save_settings(self.settings)
         except OSError:
             pass
         event.accept()
+
+    # ================================================================ 会话
+    def _save_session(self) -> None:
+        """把歌曲列表和匹配结果写盘（关闭窗口时也调用）。"""
+        if not hasattr(self, "tracks"):
+            return
+        try:
+            save_session(
+                self.tracks,
+                self._source_folders(),
+                self.settings.output_dir or "",
+            )
+        except Exception:  # 保存失败绝不能影响正常使用
+            pass
+
+    def _queue_save(self) -> None:
+        timer = getattr(self, "_session_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _restore_session(self) -> None:
+        """启动时恢复上次的列表，并对源文件夹做一次增量扫描。"""
+        if not hasattr(self, "table"):
+            return
+        if getattr(self, "_session_restored", False):
+            return
+        self._session_restored = True
+        data = load_session()
+        saved_roots: List[str] = data.get("source_roots") or []
+        tracks: List[Track] = data.get("tracks") or []
+
+        # 源文件夹：以磁盘上实际存在的为准
+        for folder in saved_roots:
+            if Path(folder).is_dir():
+                self._append_source_row(folder)
+        self.settings.source_roots = self._source_folders()
+        self._sync_source_buttons()
+
+        if not tracks and not saved_roots:
+            return
+
+        gone, changed = diff_with_disk(tracks, data.get("signatures") or {})
+        alive = [t for t in tracks if t not in gone]
+        gone_set = {str(t.path) for t in gone}
+        for track in alive:
+            if track.chosen is not None and not track.candidates:
+                track.candidates = [track.chosen]
+        self.tracks = alive
+        self._rebuild_table()
+        self._update_stats()
+        self._refresh_output_plan()
+
+        parts: List[str] = []
+        if alive:
+            parts.append(f"恢复 {len(alive)} 首")
+        if gone:
+            parts.append(f"移除 {len(gone)} 首（文件已不存在）")
+        if parts:
+            self.progress_text.setText(" · ".join(parts))
+
+        # 对源文件夹做一次扫描，拾取新出现/改动过的文件
+        folders = [Path(f) for f in self._source_folders() if Path(f).is_dir()]
+        if folders:
+            if gone_set:
+                self.statusBar().showMessage(
+                    "已恢复上次列表，" + "，".join(parts) + "；正在检查源文件夹…"
+                )
+            else:
+                self.statusBar().showMessage(
+                    "已恢复上次列表" + ("（" + "，".join(parts) + "）" if parts else "")
+                    + "；正在检查源文件夹是否有新文件…"
+                )
+            self._start_scan(folders)
+        elif parts:
+            self.statusBar().showMessage(" · ".join(parts))
+
+    # ================================================================ 统计

@@ -11,7 +11,15 @@ from typing import Any, Dict, List, Optional
 
 
 def app_data_dir() -> Path:
-    """返回应用数据目录。"""
+    """返回应用数据目录。
+
+    可用环境变量 FULLMUSIC_DATA_DIR 覆盖（测试和绿色版便携模式会用）。
+    """
+    override = os.environ.get("FULLMUSIC_DATA_DIR")
+    if override:
+        path = Path(override)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
     base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
     if base:
         path = Path(base) / "FullMusicTagger"
