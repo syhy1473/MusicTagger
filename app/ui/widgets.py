@@ -38,8 +38,9 @@ COL_FORMAT = 5
 COL_CAND = 6
 COL_LYRIC = 7
 COL_COVER = 8
+COL_WARN = 9
 
-HEADERS = ["", "#", "歌名", "歌手", "时长", "格式", "候选", "歌词", "封面"]
+HEADERS = ["", "#", "歌名", "歌手", "时长", "格式", "候选", "歌词", "封面", "警告"]
 
 # 各列初始宽度（用户可拖动表头边界自由调整）
 INITIAL_WIDTHS = {
@@ -52,6 +53,7 @@ INITIAL_WIDTHS = {
     COL_CAND: 78,
     COL_LYRIC: 56,
     COL_COVER: 56,
+    COL_WARN: 56,
 }
 
 # 需要描白边的匹配状态
@@ -80,14 +82,12 @@ class MatchTable(QTableWidget):
         self.viewport().setMouseTracking(True)
 
         header = self.horizontalHeader()
-        # 歌名列占固定宽度、歌手列自动吃掉剩余宽度，其余各列的边界都能拖。
-        # 不启用 stretchLastSection，否则最后一列（封面）会被拉得很宽且拖不动。
+        # 所有列都用 Interactive：拖动边界时 Qt 只改被拖的那一列，
+        # 方向与鼠标一致（向右拖左边变宽）。千万不要用 Stretch，
+        # 否则 Qt 会把宽度差反补给拉伸列，导致拖动方向整个反过来。
         for col in range(len(HEADERS)):
             header.setSectionResizeMode(col, QHeaderView.Interactive)
-        header.setSectionResizeMode(COL_ARTIST, QHeaderView.Stretch)
         for col, width in INITIAL_WIDTHS.items():
-            if col == COL_ARTIST:
-                continue
             self.setColumnWidth(col, width)
         header.setStretchLastSection(False)
         header.setSectionsMovable(False)
@@ -468,4 +468,29 @@ def state_tooltip(track: Track) -> str:
         lines.append(track.match_note)
     if track.error:
         lines.append(f"错误：{track.error}")
+    return "\n".join(lines)
+
+
+def warn_tag(track: Track) -> tuple[str, str]:
+    """警告列：("!", 颜色) / ("?", 颜色) / ("", "")。
+
+    `!` 红色表示会挡住处理（缺歌名歌手、没有匹配结果、写入失败）；
+    `?` 黄色表示能处理但值得看一眼（缺歌手、歌名是猜的、时长对不上等）。
+    """
+    level = track.warning_level
+    if level == "error":
+        return "!", "#f07171"
+    if level == "warn":
+        return "?", "#e2b64e"
+    return "", ""
+
+
+def warn_tooltip(track: Track) -> str:
+    """警告列的悬停说明：把能总结出原因的问题逐条写出来。"""
+    items = track.warning_list()
+    if not items:
+        return "一切正常，可以放心处理"
+    lines = []
+    for level, text in items:
+        lines.append(("⚠ " if level == "error" else "· ") + text)
     return "\n".join(lines)

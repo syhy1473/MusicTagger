@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 if TYPE_CHECKING:  # 仅用于类型标注，避免循环导入
     from .online import SongHit
@@ -204,3 +204,72 @@ class Track:
             self.meta_from_file = True
             self.match_state = MATCH_PENDING
         return changed
+
+    # ------------------------------------------------------------ 警告
+    def warning_list(self) -> List[Tuple[str, str]]:
+        """能总结出原因的问题，返回 [(等级, 说明)]。
+
+        等级只有两种：`error` 会挡住处理，`warn` 只是提醒。
+        """
+        items: List[Tuple[str, str]] = []
+
+        if self.error:
+            items.append(("error", f"上次写入失败：{self.error}"))
+
+        if not self.title.strip() and not self.artist.strip():
+            items.append(("error", "没有歌名和歌手，无法联网匹配。选中这一行，在下方填写歌名和歌手。"))
+        elif not self.title.strip():
+            items.append(("error", "缺少歌名，无法联网匹配。选中这一行补上歌名。"))
+        elif not self.artist.strip():
+            items.append(
+                ("warn", "缺少歌手。只按歌名搜索，容易匹配到翻唱或其他版本，建议补上歌手。")
+            )
+
+        if self.meta_from_file:
+            items.append(
+                ("warn", "歌名/歌手是从文件名猜出来的，标签里原本没有。如果猜反了，点详情区的 ⇄ 互换。")
+            )
+
+        if self.format_note:
+            items.append(("warn", self.format_note))
+
+        if self.duration <= 0:
+            items.append(
+                ("warn", "读不出这首歌的时长，没法按长度筛候选，可能匹配到试听片段或其他版本。")
+            )
+        elif self.duration < 60:
+            items.append(
+                ("warn", f"这首歌只有 {int(self.duration)} 秒，本身就短。如果它其实是完整歌曲，说明文件可能只是试听片段。")
+            )
+
+        if self.match_state == MATCH_NONE:
+            detail = self.match_note or "所有音源都没搜到"
+            items.append(("error", f"没有匹配到结果：{detail}。可以换个写法填歌名，或在音源设置里多开几个来源。"))
+
+        if self.match_state == MATCH_CHOSEN and self.chosen is not None:
+            gap = 0.0
+            try:
+                if self.duration > 0 and getattr(self.chosen, "duration", 0) > 0:
+                    gap = abs(self.duration - float(self.chosen.duration))
+            except (TypeError, ValueError):
+                gap = 0.0
+            if gap > 10:
+                items.append(
+                    ("warn", f"选中的这条和本地文件长度差了 {int(gap)} 秒，可能不是同一个版本，写入前建议试听确认。")
+                )
+
+        if self.chosen is not None and getattr(self.chosen, "platform", ""):
+            if not getattr(self.chosen, "artwork", ""):
+                items.append(("warn", "这条结果没有封面图，只会写入歌词。"))
+
+        return items
+
+    @property
+    def warning_level(self) -> str:
+        """`error` / `warn` / 空字符串，供列表显示图标。"""
+        levels = [level for level, _ in self.warning_list()]
+        if "error" in levels:
+            return "error"
+        if "warn" in levels:
+            return "warn"
+        return ""

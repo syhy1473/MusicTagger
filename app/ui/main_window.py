@@ -78,6 +78,7 @@ from .widgets import (
     COL_LYRIC,
     COL_MARK,
     COL_TITLE,
+    COL_WARN,
     CandidatePopup,
     CoverPreview,
     MatchTable,
@@ -88,6 +89,8 @@ from .widgets import (
     mark_color,
     mark_text,
     state_text,
+    warn_tag,
+    warn_tooltip,
     state_tooltip,
 )
 
@@ -441,6 +444,7 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.files_dropped.connect(self._on_dropped)
         self.table.row_hovered.connect(self._on_row_hovered)
+        self.table.cellClicked.connect(self._on_cell_clicked)
         layout.addWidget(self.table, 1)
 
         self.popup = CandidatePopup(self)
@@ -918,6 +922,17 @@ class MainWindow(QMainWindow):
             cand_item.setToolTip(state_tooltip(track))
             self.table.setItem(row, COL_CAND, cand_item)
 
+            warn_value, warn_color = warn_tag(track)
+            warn_item = QTableWidgetItem(warn_value)
+            warn_item.setTextAlignment(Qt.AlignCenter)
+            warn_item.setForeground(QColor(warn_color))
+            warn_item.setToolTip(warn_tooltip(track))
+            if warn_value:
+                font = warn_item.font()
+                font.setBold(True)
+                warn_item.setFont(font)
+            self.table.setItem(row, COL_WARN, warn_item)
+
         self.table.set_border_rows(border_rows)
         self.table.setUpdatesEnabled(True)
         self._visible = rows
@@ -948,6 +963,30 @@ class MainWindow(QMainWindow):
         if 0 <= index < len(self.tracks):
             return self.tracks[index]
         return None
+
+    # ------------------------------------------------------------ 警告列
+    def _track_of_row(self, row: int) -> Optional[Track]:
+        """表格行号 → Track（行会被筛选打乱，不能直接拿行号当索引）。"""
+        rows = getattr(self, "_visible", [])
+        if 0 <= row < len(rows):
+            return rows[row][1]
+        return None
+
+    def _on_cell_clicked(self, row: int, column: int) -> None:
+        if column != COL_WARN:
+            return
+        track = self._track_of_row(row)
+        if track is None:
+            return
+        title = track.title or track.path.stem
+        QMessageBox.information(
+            self,
+            "这一行的问题",
+            f"《{title}》\n\n{warn_tooltip(track)}",
+        )
+
+    def _warn_count(self, level: str) -> int:
+        return sum(1 for t in self.tracks if t.warning_level == level)
 
     def _show_track(self, track: Optional[Track]) -> None:
         self._loading_detail = True
@@ -1424,9 +1463,19 @@ class MainWindow(QMainWindow):
         ready = sum(1 for t in self.tracks if t.match_state in {MATCH_AUTO, MATCH_CHOSEN})
         need = sum(1 for t in self.tracks if t.match_state == MATCH_NEED)
         done = sum(1 for t in self.tracks if t.status == "已写入" or t.match_state == MATCH_DONE)
-        self.stats_label.setText(f"共 {total} 首｜已写入 {done}｜候选 {ready}｜待补 {need}")
+        bad = self._warn_count("error")
+        warn = self._warn_count("warn")
+        text = f"共 {total} 首｜写入 {done}｜候选 {ready}｜待补 {need}"
+        if bad or warn:
+            text += f"｜警告 {bad + warn}"
+        self.stats_label.setText(text)
         self.stats_label.setToolTip(
-            f"总数：{total}\n有候选：{ready}\n需补充信息：{need}\n已写入：{done}"
+            f"总数：{total}\n"
+            f"有候选：{ready}\n"
+            f"需补充信息：{need}\n"
+            f"已写入：{done}\n"
+            f"会挡住处理的问题：{bad}\n"
+            f"值得看一眼的提醒：{warn}"
         )
 
     def closeEvent(self, event) -> None:

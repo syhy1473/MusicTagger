@@ -155,9 +155,9 @@ def case_window() -> None:
     print(f"  重开后自动捡到新文件：{names}")
 
     # 表格列数与表头
-    assert w2.table.columnCount() == 9, w2.table.columnCount()
+    assert w2.table.columnCount() == 10, w2.table.columnCount()
     headers = [w2.table.horizontalHeaderItem(i).text() for i in range(w2.table.columnCount())]
-    assert headers == ["", "#", "歌名", "歌手", "时长", "格式", "候选", "歌词", "封面"], headers
+    assert headers == ["", "#", "歌名", "歌手", "时长", "格式", "候选", "歌词", "封面", "警告"], headers
     print(f"  表头：{headers}")
     w2.close()
 
