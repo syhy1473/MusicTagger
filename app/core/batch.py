@@ -1,0 +1,248 @@
+"""批量处理引擎：扫描、预览、写入。"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, List, Optional, Sequence
+
+import shutil
+
+from .lyrics import (
+    is_lrc,
+    iter_lyric_candidates,
+    read_lyric_file,
+    tidy_lyrics,
+)
+from .models import ENABLED_EXTENSIONS, Track, format_label
+from .tagger import (
+    find_cover_in_folder,
+    format_mismatch,
+    friendly_write_error,
+    load_cover_bytes,
+    read_snapshot,
+    write_tags,
+)
+
+
+@dataclass
+class BatchResult:
+    total: int = 0
+    success: int = 0
+    failed: int = 0
+    skipped: int = 0
+    messages: List[str] = field(default_factory=list)
+
+
+def scan_folder(folder, recurse: bool = True) -> List[Path]:
+    """扫描目录里的音频文件。"""
+    folder = Path(folder)
+    if folder.is_file():
+        return [folder] if folder.suffix.lower() in ENABLED_EXTENSIONS else []
+    if not folder.is_dir():
+        return []
+    pattern = "**/*" if recurse else "*"
+    found = [
+        p for p in folder.glob(pattern)
+        if p.is_file() and p.suffix.lower() in ENABLED_EXTENSIONS
+    ]
+    return sorted(found, key=lambda p: (str(p.parent).lower(), p.name.lower()))
+
+
+def load_tracks(paths: Iterable[Path], progress: Optional[Callable[[int, int], None]] = None) -> List[Track]:
+    """读取文件标签，构造 Track 列表。"""
+    paths = list(paths)
+    tracks: List[Track] = []
+    total = len(paths)
+    for index, path in enumerate(paths, 1):
+        snap = read_snapshot(path)
+        track = Track(
+            path=Path(path),
+            title=snap.title,
+            artist=snap.artist,
+            album=snap.album,
+            duration=snap.duration,
+            track_no=snap.track_no,
+            has_lyrics=snap.has_lyrics,
+            has_cover=snap.has_cover,
+            format_name=snap.format_name or format_label(path),
+            format_note=format_mismatch(path),
+        )
+        if snap.error:
+            track.status = "读取失败"
+            track.error = snap.error
+        tracks.append(track)
+        if progress is not None:
+            progress(index, total)
+    return tracks
+
+
+def attach_local_lyrics(track: Track, mode: str = "auto") -> bool:
+    """给单曲挂上同目录同名歌词文件。"""
+    for candidate in iter_lyric_candidates(track.path.parent, track.path.stem):
+        try:
+            text = read_lyric_file(candidate)
+        except OSError as exc:
+            track.error = f"读取歌词失败：{exc}"
+            return False
+        text = tidy_lyrics(text, mode)
+        if not text:
+            continue
+        track.lyrics = text
+        track.lyrics_source = candidate.name
+        return True
+    return False
+
+
+def attach_local_lyrics_bulk(tracks: Sequence[Track], mode: str = "auto") -> int:
+    """批量挂本地歌词，返回命中数量。"""
+    hits = 0
+    for track in tracks:
+        if attach_local_lyrics(track, mode):
+            hits += 1
+    return hits
+
+
+def attach_folder_covers(tracks: Sequence[Track], override: bool = False) -> int:
+    """按目录批量挂封面（同目录 cover/folder/front）。"""
+    cache: dict[Path, Optional[tuple[bytes, str]]] = {}
+    hits = 0
+    for track in tracks:
+        folder = track.path.parent
+        if folder not in cache:
+            cover_path = find_cover_in_folder(folder)
+            if cover_path is None:
+                cache[folder] = None
+            else:
+                try:
+                    cache[folder] = load_cover_bytes(cover_path)
+                except OSError:
+                    cache[folder] = None
+        cover = cache[folder]
+        if cover is None:
+            continue
+        if track.has_cover and not override and track.cover_bytes is None:
+            continue
+        track.cover_bytes = cover[0]
+        track.cover_mime = cover[1]
+        track.cover_source = "同目录"
+        hits += 1
+    return hits
+
+
+def plan_outputs(tracks: Sequence[Track], out_dir) -> int:
+    """给每首歌算出去输出目录里的落点。
+
+    单个源目录时保持其内部子目录结构；多个源目录时，
+    前面再套一层源目录名，避免不同音乐库的同名文件互相顶掉。
+    返回无法计算的数量（一般是没设源目录且路径异常）。
+    """
+    out_dir = Path(out_dir)
+    roots = []
+    for track in tracks:
+        if track.source_root is not None and track.source_root not in roots:
+            roots.append(track.source_root)
+    multi = len(roots) > 1
+    used: set[str] = set()
+    done = 0
+    for track in tracks:
+        if track.source_root is not None:
+            try:
+                rel = track.path.relative_to(track.source_root)
+            except ValueError:
+                rel = Path(track.path.name)
+            if multi:
+                rel = Path(track.source_root.name) / rel
+        else:
+            rel = Path(track.path.name)
+        dest = out_dir / rel
+        # 同名冲突时加序号，避免互相覆盖
+        key = str(dest).lower()
+        if key in used:
+            stem, suffix = dest.stem, dest.suffix
+            n = 2
+            while True:
+                candidate = dest.with_name(f"{stem} ({n}){suffix}")
+                if str(candidate).lower() not in used:
+                    dest = candidate
+                    break
+                n += 1
+            key = str(dest).lower()
+        used.add(key)
+        track.out_path = dest
+        done += 1
+    return len(tracks) - done
+
+
+def clear_outputs(tracks: Sequence[Track]) -> None:
+    """清空输出计划（回到原地写入）。"""
+    for track in tracks:
+        track.out_path = None
+
+
+def materialize_target(track: Track) -> Path:
+    """确保输出副本存在，返回真正要写入的路径。"""
+    if not track.is_copy:
+        return track.path
+    dest = track.out_path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    need_copy = True
+    if dest.is_file():
+        try:
+            if dest.stat().st_size == track.path.stat().st_size:
+                need_copy = False
+        except OSError:
+            need_copy = True
+    if need_copy:
+        shutil.copy2(track.path, dest)
+    return dest
+
+
+def apply_pending(
+    tracks: Sequence[Track],
+    progress: Optional[Callable[[int, int, Track], None]] = None,
+    cancel: Optional[threading.Event] = None,
+) -> BatchResult:
+    """执行写入。只处理有歌词或封面的曲目。"""
+    result = BatchResult()
+    pending = [
+        t for t in tracks
+        if (t.lyrics is not None) or (t.cover_bytes is not None)
+    ]
+    result.total = len(pending)
+    total = len(pending)
+    for index, track in enumerate(pending, 1):
+        if cancel is not None and cancel.is_set():
+            result.messages.append("已取消")
+            break
+        track.status = "写入中"
+        try:
+            cover = (track.cover_bytes, track.cover_mime) if track.cover_bytes else None
+            target = materialize_target(track)
+            write_tags(target, lyrics=track.lyrics, cover=cover)
+            track.status = "已写入"
+            track.has_lyrics = track.has_lyrics or track.lyrics is not None
+            track.has_cover = track.has_cover or track.cover_bytes is not None
+            track.error = ""
+            result.success += 1
+        except Exception as exc:
+            track.status = "失败"
+            track.error = friendly_write_error(exc, track.target_path)
+            result.failed += 1
+            result.messages.append(f"{track.path.name}: {track.error}")
+        if progress is not None:
+            progress(index, total, track)
+    return result
+
+
+def preview_text(track: Track, limit: int = 12) -> str:
+    """返回歌词预览文本。"""
+    if not track.lyrics:
+        return "（这首歌还没有歌词）"
+    lines = [ln.strip() for ln in track.lyrics.splitlines() if ln.strip()]
+    if is_lrc(track.lyrics):
+        shown = lines[: limit]
+    else:
+        shown = lines[: limit]
+    more = "" if len(lines) <= limit else f"\n…（共 {len(lines)} 行）"
+    return "\n".join(shown) + more

@@ -1,0 +1,27 @@
+# 构建产物与临时文件
+dist/
+build/
+*.spec
+Player/dist/
+Player/build/
+Player/__pycache__/
+*.spec
+.tmp/
+.dl/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 插件依赖（体积大，用 npm install 恢复）
+app/providers/node_modules/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

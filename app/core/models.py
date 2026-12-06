@@ -1,0 +1,205 @@
+"""数据模型定义。"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, List, Optional
+
+if TYPE_CHECKING:  # 仅用于类型标注，避免循环导入
+    from .online import SongHit
+
+# 支持的音频扩展名
+AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".opus", ".wav", ".aiff", ".wma"}
+
+# 当前启用（用户确认的核心三件套）
+ENABLED_EXTENSIONS = {".mp3", ".flac", ".m4a"}
+
+FORMAT_LABELS = {
+    ".mp3": "MP3",
+    ".flac": "FLAC",
+    ".m4a": "M4A",
+    ".mp4": "M4A",
+}
+
+# ---------------------------------------------------------------- 匹配状态
+MATCH_PENDING = "待分类"       # 刚扫描进来，还没判断
+MATCH_AUTO = "已匹配"          # 自带歌名歌手，已自动搜到候选
+MATCH_NEED = "需补充"          # 缺歌名或歌手，要手动填
+MATCH_CHOSEN = "已选择"        # 用户已选定某条结果
+MATCH_NONE = "无结果"          # 搜过但没搜到
+MATCH_DONE = "已写入"
+
+
+def is_audio_file(path) -> bool:
+    """是否为需要处理的音频文件。"""
+    return Path(path).suffix.lower() in ENABLED_EXTENSIONS
+
+
+def format_label(path) -> str:
+    return FORMAT_LABELS.get(Path(path).suffix.lower(), Path(path).suffix.lstrip(".").upper())
+
+
+# 「歌名 - 歌手」或「歌手 - 歌名」，中间允许若干分隔符
+_SPLIT_NAME = re.compile(r"\s*(?:[-–—_]{1,2}|--)\s+")
+
+
+def guess_from_filename(path) -> tuple[str, str]:
+    """从文件名猜 (歌名, 歌手)。猜不出返回空串。
+
+    只做保守猜测：像「告白 - 王欣宇」这种，两边都非空才采信。
+    """
+    stem = Path(path).stem
+    # 去掉常见后缀噪声
+    stem = re.sub(r"\s*[\[\(（【][^\]\)）】]*[\]\)）】]\s*$", "", stem).strip()
+    parts = [p.strip() for p in _SPLIT_NAME.split(stem) if p.strip()]
+    if len(parts) == 2:
+        left, right = parts
+        # 常见命名是「歌名 - 歌手」，也常见「歌手 - 歌名」。
+        # 用长度启发：中文歌名通常 1~8 字，歌手名 2~5 字，难以区分，
+        # 因此返回 (右, 左) = 歌名在前，交给用户确认。
+        return right, left
+    return "", ""
+
+
+@dataclass
+class Track:
+    """一首待处理的曲目。"""
+
+    path: Path
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    duration: float = 0.0
+    track_no: int = 0
+
+    # 文件里现有的标签状态
+    has_lyrics: bool = False
+    has_cover: bool = False
+    format_name: str = ""
+
+    # 准备写入的内容
+    lyrics: Optional[str] = None
+    lyrics_source: str = ""
+    cover_bytes: Optional[bytes] = None
+    cover_source: str = ""
+    cover_mime: str = "image/jpeg"
+    artwork_url: str = ""
+
+    # 批量匹配
+    match_state: str = MATCH_PENDING
+    candidates: List[Any] = field(default_factory=list)   # List[SongHit]
+    chosen: Optional[Any] = None                          # Optional[SongHit]
+    match_note: str = ""
+    meta_from_file: bool = False   # 歌名/歌手是否来自文件名猜测
+    # 处理状态
+    status: str = "待处理"
+    error: str = ""
+    # 扩展名与实际内容不符时的提示（不影响处理）
+    format_note: str = ""
+
+    # 复制模式：标签写到 out_path，源文件不动
+    out_path: Optional[Path] = None
+    source_root: Optional[Path] = None
+
+    @property
+    def target_path(self) -> Path:
+        """实际要写入的文件。复制模式下是输出副本。"""
+        return self.out_path or self.path
+
+    @property
+    def is_copy(self) -> bool:
+        return self.out_path is not None and self.out_path != self.path
+
+    @property
+    def display_path(self) -> str:
+        return str(self.target_path)
+
+    @property
+    def suffix(self) -> str:
+        return self.path.suffix.lower()
+
+    @property
+    def display_name(self) -> str:
+        """用于界面展示的名称。"""
+        if self.artist and self.title:
+            return f"{self.artist} - {self.title}"
+        return self.title or self.path.stem
+
+    @property
+    def title_for_search(self) -> str:
+        """用于网络搜索的歌名。"""
+        return self.title or self.path.stem
+
+    @property
+    def has_metadata(self) -> bool:
+        """是否同时具备歌名与歌手。"""
+        return bool(self.title.strip() and self.artist.strip())
+
+    @property
+    def needs_manual(self) -> bool:
+        """是否需要人工补充歌名/歌手。"""
+        return not self.has_metadata
+
+    @property
+    def lyrics_state(self) -> str:
+        if self.status in {"写入中", "已写入", "失败"}:
+            return self.status
+        if self.lyrics:
+            return f"待写入（{len(self.lyrics)} 字）"
+        if self.has_lyrics:
+            return "已有歌词"
+        return "无"
+
+    @property
+    def cover_state(self) -> str:
+        if self.status in {"写入中", "已写入", "失败"}:
+            return self.status
+        if self.cover_bytes:
+            src = self.cover_source or "已选"
+            return f"待写入（{src}）"
+        if self.has_cover:
+            return "已有封面"
+        return "无"
+
+    @property
+    def match_hint(self) -> str:
+        """匹配列上显示的短标签。"""
+        if self.status == "已写入" or self.match_state == MATCH_DONE:
+            return "已写入"
+        if self.match_state == MATCH_CHOSEN:
+            return "已选择"
+        if self.match_state == MATCH_NEED:
+            return "需补充"
+        if self.match_state == MATCH_AUTO:
+            return f"已匹配 {len(self.candidates)}"
+        if self.match_state == MATCH_NONE:
+            return "无结果"
+        if self.match_state == MATCH_PENDING:
+            return "待分类"
+        return self.match_state
+
+    def classify(self) -> None:
+        """判断自带信息是否齐全，设置初始匹配状态。"""
+        if self.has_metadata:
+            if self.match_state in {MATCH_PENDING, MATCH_NEED}:
+                self.match_state = MATCH_PENDING
+        else:
+            self.match_state = MATCH_NEED
+
+    def fill_from_filename(self) -> bool:
+        """歌名/歌手缺失时，尝试用文件名补齐。返回是否补了内容。"""
+        if self.has_metadata:
+            return False
+        title, artist = guess_from_filename(self.path)
+        changed = False
+        if title and not self.title.strip():
+            self.title = title
+            changed = True
+        if artist and not self.artist.strip():
+            self.artist = artist
+            changed = True
+        if changed:
+            self.meta_from_file = True
+            self.match_state = MATCH_PENDING
+        return changed
