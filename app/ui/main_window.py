@@ -1280,6 +1280,7 @@ class MainWindow(QMainWindow):
             return
         track.title = self.edit_title.text().strip()
         track.artist = self.edit_artist.text().strip()
+        track.mark_touched()
         if track.has_metadata:
             if track.match_state == MATCH_NEED:
                 track.match_state = MATCH_PENDING
@@ -1302,6 +1303,7 @@ class MainWindow(QMainWindow):
         # 直接改 Track，再刷新界面，避免 textChanged 反复覆盖
         track.title = artist
         track.artist = title
+        track.mark_touched()
         track.classify()
         track.candidates = []
         track.chosen = None
@@ -1450,6 +1452,12 @@ class MainWindow(QMainWindow):
     def _apply_candidate(self, track: Track, candidate_index: int) -> None:
         if not (0 <= candidate_index < len(track.candidates)):
             return
+        hit: SongHit = track.candidates[candidate_index]
+        # 选的这条和上次写进去的内容一模一样：不再重复写，只提醒
+        if track.same_as_written(hit):
+            self._hide_popup()
+            self._warn_already_written([track])
+            return
         self._queue.append((track, candidate_index))
         self.popup.hide()
         self._pump_apply()
@@ -1483,13 +1491,27 @@ class MainWindow(QMainWindow):
             )
         )
         self._apply_worker.failed.connect(lambda msg, r=real: self._on_apply_failed(r, msg))
+        self._apply_worker.skipped.connect(
+            lambda msg, t=track, r=real: self._on_apply_skipped(t, r, msg)
+        )
         self._apply_worker.start()
+
+    def _on_apply_skipped(self, track: Track, real: int, message: str) -> None:
+        """已经写过、内容没改，没重复写。"""
+        if real >= 0:
+            self._row_busy.pop(real, None)
+        self._rebuild_table()
+        name = track.display_name
+        self._say(f"没有重复写入：{name} · {message}")
+        self.progress_text.setText(f"跳过重复写入：{name}")
+        QTimer.singleShot(0, self._pump_apply)
 
     def _on_apply_done(self, track: Track, real: int, source: str, wrote_cover: bool) -> None:
         if real >= 0:
             self._row_busy.pop(real, None)
         track.match_state = MATCH_DONE
         track.status = "已写入"
+        track.mark_written()
         self._rebuild_table()
         self._update_stats()
         if self._current_row == real:
@@ -1513,20 +1535,29 @@ class MainWindow(QMainWindow):
 
     def _accept_all_top(self) -> None:
         """一键采纳每首歌的置顶候选，排队写入。"""
-        targets = [
-            t for t in self.tracks
-            if t.candidates and t.status != "已写入"
-        ]
-        if not targets:
+        ready = [t for t in self.tracks if t.candidates and t.status != "已写入"]
+        if not ready:
             QMessageBox.information(
                 self, "提示", "还没有候选结果，先点「① 批量在线匹配」。"
             )
             return
+        # 置顶结果和上次写进去的一模一样：跳过，不重复写
+        targets = [t for t in ready if not t.same_as_written(t.candidates[0])]
+        repeats = [t for t in ready if t.same_as_written(t.candidates[0])]
+        if not targets:
+            self._warn_already_written(repeats)
+            return
+        message = (
+            f"将给 {len(targets)} 首歌写入各自置顶的候选结果（歌词 + 封面）。\n"
+            "已有封面的会保留原封面。"
+        )
+        if repeats:
+            message += f"\n\n另外 {len(repeats)} 首的置顶结果和上次写进去的一样，会跳过不重复写。"
+        message += "\n继续吗？"
         answer = QMessageBox.question(
             self,
             "采纳置顶结果",
-            f"将给 {len(targets)} 首歌写入各自置顶的候选结果（歌词 + 封面）。\n"
-            "已有封面的会保留原封面。继续吗？",
+            message,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
@@ -1568,6 +1599,7 @@ class MainWindow(QMainWindow):
         if not hits:
             QMessageBox.information(self, "提示", "同目录没有找到 cover/folder/front 之类的图片。")
             return
+        track.mark_touched()
         self.detail_cover.set_image(track.cover_bytes, "无封面")
         self._say(f"已取同目录封面：{track.cover_source}")
 
@@ -1590,6 +1622,7 @@ class MainWindow(QMainWindow):
         track.cover_bytes = data
         track.cover_mime = guess_cover_mime(data)
         track.cover_source = Path(path).name
+        track.mark_touched()
         self.detail_cover.set_image(data)
         self._say("封面已选，点「只写这一首」或「② 批量写入标签」生效")
 
@@ -1598,7 +1631,25 @@ class MainWindow(QMainWindow):
         track = self._track_at(self._current_row)
         if track is None:
             return
+        if track.unchanged_since_write:
+            self._warn_already_written([track])
+            return
         self._run_write([track])
+
+    def _warn_already_written(self, tracks: List[Track]) -> None:
+        """已经写过、内容没改：给个明确的警告，不重复写。"""
+        names = "\n".join(f"· {t.display_name}" for t in tracks[:8])
+        more = "" if len(tracks) <= 8 else f"\n…还有 {len(tracks) - 8} 首"
+        self._say(f"没有重复写入：{len(tracks)} 首已经写过且内容没变")
+        self.progress_text.setText("已写过，未重复写入")
+        QMessageBox.warning(
+            self,
+            "已经写过，不再重复写入",
+            f"下面这些歌已经写过一次标签，写完到现在内容没有任何改动：\n\n"
+            f"{names}{more}\n\n"
+            "为了不把文件反复改坏，这次不会重复写。\n"
+            "真要重写，先换一条匹配结果，或者改一下歌词/封面再写。",
+        )
 
     def _write_all(self) -> None:
         if not self.tracks:
@@ -1610,11 +1661,11 @@ class MainWindow(QMainWindow):
         # 先把同目录歌词/封面挂上（在线选过的不会被覆盖）
         attach_local_lyrics_bulk(self.tracks, self.settings.lyric_mode)
         attach_folder_covers(self.tracks, override=False)
-        targets = [
+        ready = [
             t for t in self.tracks
             if (t.lyrics is not None) or (t.cover_bytes is not None)
         ]
-        if not targets:
+        if not ready:
             QMessageBox.information(
                 self,
                 "没有可写的内容",
@@ -1623,6 +1674,23 @@ class MainWindow(QMainWindow):
                 "或者把同名的 .lrc 歌词文件和 cover.jpg 放进歌曲文件夹再点这里。",
             )
             return
+        # 已经写过、内容又没改的，直接排除掉，不重复写
+        targets = [t for t in ready if not t.unchanged_since_write]
+        repeats = [t for t in ready if t.unchanged_since_write]
+        if not targets:
+            self._warn_already_written(repeats)
+            return
+        if repeats:
+            answer = QMessageBox.question(
+                self,
+                "有一部分已经写过",
+                f"这次要写 {len(targets)} 首。\n"
+                f"另外 {len(repeats)} 首已经写过、内容没变，会被跳过（不重复写）。\n\n继续吗？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if answer != QMessageBox.Yes:
+                return
         self._run_write(targets)
 
     def _run_write(self, targets: List[Track]) -> None:
@@ -1773,6 +1841,10 @@ class MainWindow(QMainWindow):
         for track in alive:
             if track.chosen is not None and not track.candidates:
                 track.candidates = [track.chosen]
+            # 会话里没有记录写入指纹（老版本存的），但文件里确实已经有词和图：
+            # 说明上次写过了，把指纹补上，免得重开之后又重复写一遍。
+            if not track.written_sig and track.has_lyrics and track.has_cover:
+                track.mark_written()
         self.tracks = alive
         self._rebuild_table()
         self._update_stats()

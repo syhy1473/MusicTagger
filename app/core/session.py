@@ -84,6 +84,7 @@ def track_to_dict(track: Track) -> Dict[str, Any]:
         "chosen": _hit_to_dict(track.chosen) if track.chosen is not None else None,
         "candidates": [_hit_to_dict(h) for h in (track.candidates or [])][:12],
         "lyrics_written": bool(track.lyrics and track.status == "已写入"),
+        "written_sig": "yes" if track.written_sig else "",
         "source_root": str(track.source_root) if track.source_root else "",
     }
 
@@ -114,6 +115,11 @@ def dict_to_track(data: Dict[str, Any]) -> Optional[Track]:
     ]
     root = data.get("source_root") or ""
     track.source_root = Path(root) if root else None
+    # 上次写进去的内容指纹。会话里不存歌词正文，光凭指纹没法再核对，
+    # 于是退化成占位标记：知道「写过」，就当没改过，别再重复写。
+    from .models import RESTORED_MARK
+
+    track.written_sig = RESTORED_MARK if data.get("written_sig") else ""
     return track
 
 

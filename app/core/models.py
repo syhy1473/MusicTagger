@@ -30,10 +30,41 @@ MATCH_CHOSEN = "已选择"        # 用户已选定某条结果
 MATCH_NONE = "无结果"          # 搜过但没搜到
 MATCH_DONE = "已写入"
 
+# 会话恢复时用不了的指纹占位：只表示「文件里已经有词和图」，
+# 具体内容没存，按「不会再写一遍」处理。
+RESTORED_MARK = "restored"
+
 
 def is_audio_file(path) -> bool:
     """是否为需要处理的音频文件。"""
     return Path(path).suffix.lower() in ENABLED_EXTENSIONS
+
+
+def signature_of(
+    lyrics: Optional[str],
+    cover: Optional[bytes],
+    title: str,
+    artist: str,
+    tag_key: str = "",
+) -> str:
+    """把「要写进文件的东西」压成一个短指纹。
+
+    歌词、封面、歌名、歌手、以及这条结果的来源/专辑，任意一样不同就是新内容。
+    """
+    import hashlib
+
+    digest = hashlib.sha1()
+    digest.update((lyrics or "").encode("utf-8", "ignore"))
+    digest.update(b"\x00")
+    if cover:
+        digest.update(hashlib.sha1(cover).digest())
+    digest.update(b"\x00")
+    digest.update((title or "").encode("utf-8", "ignore"))
+    digest.update(b"\x00")
+    digest.update((artist or "").encode("utf-8", "ignore"))
+    digest.update(b"\x00")
+    digest.update((tag_key or "").encode("utf-8", "ignore"))
+    return digest.hexdigest()
 
 
 def format_label(path) -> str:
@@ -106,6 +137,9 @@ class Track:
     out_path: Optional[Path] = None
     source_root: Optional[Path] = None
     copy_mode: bool = False
+
+    # 上一次成功写入时，写进去的内容指纹。用来判断「又点了一次写入，但什么都没改」
+    written_sig: str = ""
 
     @property
     def target_path(self) -> Path:
@@ -209,6 +243,54 @@ class Track:
             self.match_state = MATCH_PENDING
         return changed
 
+    # ------------------------------------------------------------ 重复写入
+    def payload_signature(self, planned_hit: Any = None) -> str:
+        """要写进文件的内容指纹：歌词 + 封面 + 歌名 + 歌手。
+
+        只要这几样没变，再点一次写入就是重复劳动。
+        `planned_hit` 用于「选了一条新结果但还没写」时预估这次要写什么。
+        """
+        title, artist = self._planned_meta(planned_hit)
+        hit = planned_hit if planned_hit is not None else self.chosen
+        tag_key = ""
+        if hit is not None:
+            tag_key = "{}|{}".format(
+                getattr(hit, "platform", ""), getattr(hit, "album", "")
+            )
+        return signature_of(self.lyrics, self.cover_bytes, title, artist, tag_key)
+
+    def _planned_meta(self, planned_hit: Any = None) -> Tuple[str, str]:
+        hit = planned_hit if planned_hit is not None else self.chosen
+        if hit is not None:
+            return (
+                str(getattr(hit, "title", "") or "").strip(),
+                str(getattr(hit, "artist", "") or "").strip(),
+            )
+        return self.title.strip(), self.artist.strip()
+
+    @property
+    def unchanged_since_write(self) -> bool:
+        """上次写完之后，要写的内容没有任何变化。"""
+        if self.written_sig == RESTORED_MARK:
+            # 重开软件后只剩「文件里确实已经有词和图」这个事实，
+            # 具体内容没存进会话，就当它没变过，别再写一遍。
+            return True
+        return bool(self.written_sig) and self.written_sig == self.payload_signature()
+
+    def same_as_written(self, planned_hit: Any) -> bool:
+        """换成的这条结果，写进去的内容和上次一模一样。"""
+        if not self.written_sig or self.written_sig == RESTORED_MARK:
+            return False
+        return self.written_sig == self.payload_signature(planned_hit)
+
+    def mark_written(self) -> None:
+        """记下这次写进去的内容指纹。"""
+        self.written_sig = self.payload_signature()
+
+    def mark_touched(self) -> None:
+        """歌名/歌词/封面被手动改过，之前的写入记录作废，允许重新写。"""
+        self.written_sig = ""
+
     # ------------------------------------------------------------ 警告
     def warning_list(self) -> List[Tuple[str, str]]:
         """能总结出原因的问题，返回 [(等级, 说明)]。
@@ -219,6 +301,16 @@ class Track:
 
         if self.error:
             items.append(("error", f"上次写入失败：{self.error}"))
+
+        if self.unchanged_since_write:
+            items.append(
+                (
+                    "warn",
+                    "这首歌已经写过一次标签，写完到现在内容没任何改动。"
+                    "再点写入不会重复写，免得把文件改坏；"
+                    "真要重写，先换一条匹配结果或改一下歌词/封面。",
+                )
+            )
 
         if not self.title.strip() and not self.artist.strip():
             items.append(("error", "没有歌名和歌手，无法联网匹配。选中这一行，在下方填写歌名和歌手。"))

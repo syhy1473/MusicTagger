@@ -159,6 +159,7 @@ def attach_folder_covers(tracks: Sequence[Track], override: bool = False) -> int
         track.cover_bytes = cover[0]
         track.cover_mime = cover[1]
         track.cover_source = "同目录"
+        track.mark_touched()
         hits += 1
     return hits
 
@@ -299,6 +300,14 @@ def apply_pending(
         if cancel is not None and cancel.is_set():
             result.messages.append("已取消")
             break
+        # 已经写过、且内容一个字都没改：不再重复写，避免把文件反复改坏
+        if track.unchanged_since_write:
+            track.status = "已写入"
+            result.skipped += 1
+            result.messages.append(f"{track.path.name}: 内容没变，跳过重复写入")
+            if progress is not None:
+                progress(index, total, track)
+            continue
         track.status = "写入中"
         try:
             cover = (track.cover_bytes, track.cover_mime) if track.cover_bytes else None
@@ -320,6 +329,8 @@ def apply_pending(
             if meta[0]:
                 new_path = rename_to_title(track, target, meta[0])
                 sync_after_rename(track, target, new_path)
+            # 记下这次写进去的内容，再点一次就不会重复写
+            track.mark_written()
             result.success += 1
         except Exception as exc:
             track.status = "失败"

@@ -297,6 +297,7 @@ class ApplyHitWorker(QThread):
 
     progress = Signal(str)              # 过程说明
     finished_ok = Signal(str, bool, str)  # (来源, 是否写入封面, 说明)
+    skipped = Signal(str)               # 内容和上次写进去的一模一样，没重复写
     failed = Signal(str)
 
     def __init__(
@@ -323,6 +324,14 @@ class ApplyHitWorker(QThread):
         track = self._track
         hit = self._hit
         try:
+            # 上一次已经写过，这次又要写同样的东西：不重复写，提醒一下就行
+            if track.same_as_written(hit):
+                self.skipped.emit(
+                    "这首歌已经写过一次，内容没有改动，没有重复写入。"
+                    "想重写请先换一条匹配结果，或改一下歌词/封面。"
+                )
+                return
+
             self.progress.emit("正在获取歌词…")
             text = self._service.fetch_lyric(hit)
             text = tidy_lyrics(text, self._mode) if text else ""
@@ -382,6 +391,8 @@ class ApplyHitWorker(QThread):
             from .batch import refresh_tag_state
 
             refresh_tag_state(track, target)
+            # 记下这次写进去的内容，再点一次就不会重复写
+            track.mark_written()
             self.finished_ok.emit(f"{hit.platform} · {hit.display}", wrote_cover, "")
         except Exception as exc:
             track.status = "失败"
