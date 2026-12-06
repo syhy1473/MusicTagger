@@ -112,6 +112,22 @@ QPushButton#Ghost {
 }
 QPushButton#Ghost:hover { border-color: #3d5c8a; color: #cfe4ff; }
 
+QPushButton#SwapBtn {
+    background: #1b2433;
+    color: #6fd3ff;
+    border: 1px solid #2b3d55;
+    border-radius: 6px;
+    padding: 0;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#SwapBtn:hover {
+    background: #223349;
+    border-color: #3f6b9b;
+    color: #9fdcff;
+}
+QPushButton#SwapBtn:pressed { background: #16202e; }
+
 QLineEdit, QComboBox, QSpinBox {
     background: #161e2b;
     border: 1px solid #273349;

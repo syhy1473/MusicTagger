@@ -1053,17 +1053,22 @@ class MainWindow(QMainWindow):
         track = self._track_at(self._current_row)
         if track is None:
             return
-        title = self.edit_title.text().strip()
-        artist = self.edit_artist.text().strip()
+        title = self.edit_title.text().strip() or track.title
+        artist = self.edit_artist.text().strip() or track.artist
         if not title and not artist:
             self.statusBar().showMessage("两个框都是空的，没有可互换的内容")
             return
-        # 直接改控件，textChanged 会走 _on_meta_edited 同步回 track
-        self._loading_detail = True
-        self.edit_title.setText(artist)
-        self.edit_artist.setText(title)
-        self._loading_detail = False
-        self._on_meta_edited()
+        # 直接改 Track，再刷新界面，避免 textChanged 反复覆盖
+        track.title = artist
+        track.artist = title
+        track.classify()
+        track.candidates = []
+        track.chosen = None
+        track.meta_from_file = False
+        track.match_note = "歌名歌手已互换，可重新匹配"
+        self._show_track(track)
+        self._rebuild_table()
+        self._update_stats()
         self.statusBar().showMessage(
             f"已互换：歌名「{artist}」，歌手「{title}」"
         )
