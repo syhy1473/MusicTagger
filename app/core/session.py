@@ -79,6 +79,7 @@ def track_to_dict(track: Track) -> Dict[str, Any]:
         "match_note": track.match_note,
         "meta_from_file": track.meta_from_file,
         "swapped_order": track.swapped_order,
+        "order_fixed": track.order_fixed,
         "status": track.status,
         "format_note": track.format_note,
         "chosen": _hit_to_dict(track.chosen) if track.chosen is not None else None,
@@ -105,6 +106,7 @@ def dict_to_track(data: Dict[str, Any]) -> Optional[Track]:
     track.match_note = data.get("match_note", "") or ""
     track.meta_from_file = bool(data.get("meta_from_file"))
     track.swapped_order = bool(data.get("swapped_order"))
+    track.order_fixed = bool(data.get("order_fixed"))
     track.status = data.get("status", "待处理") or "待处理"
     track.format_note = data.get("format_note", "") or ""
     chosen = data.get("chosen")

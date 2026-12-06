@@ -73,9 +73,14 @@ def chosen_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
 def resolve_meta(track: Track) -> tuple[Optional[str], Optional[str]]:
     """最终要写进标签的歌名与歌手。
 
-    在 chosen_meta 之上再加一层兜底：候选没有、标签也没有时，
-    从文件名里猜一次。否则写进去是空的，音乐软件里就显示「未知歌手」。
+    在 chosen_meta 之上再加两层兜底：
+      1) 已经确认「歌名歌手反了」的，先就地纠正，免得反着写回文件
+         （网上很多资源把歌名歌手写反了，照抄写回去播放器里就是反的）；
+      2) 候选没有、标签也没有时，从文件名里猜一次，
+         否则写进去是空的，音乐软件里就显示「未知歌手」。
     """
+    # 顺序反了的，先就地纠正，免得反着写回文件
+    track.repair_reversed_order()
     title, artist = chosen_meta(track)
     if title and artist:
         return title, artist

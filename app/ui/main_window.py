@@ -1424,6 +1424,9 @@ class MainWindow(QMainWindow):
         track.candidates = []
         track.chosen = None
         track.meta_from_file = False
+        # 用户亲手定过顺序了，自动纠正的标记作废
+        track.swapped_order = False
+        track.order_fixed = False
         track.match_note = "歌名歌手已互换，可重新匹配"
         self._show_track(track)
         self._rebuild_table()

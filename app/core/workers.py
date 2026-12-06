@@ -312,6 +312,11 @@ class BatchMatchWorker(QThread):
                 )
                 hits = result.hits
                 track.swapped_order = result.swapped
+                if result.swapped:
+                    # 反序才搜得到，等于确认了原标签的歌名歌手是反的。
+                    # 光提示不够——后面的写入会照抄 Track 上的字段，
+                    # 所以这里必须真的对调，否则写回文件还是反的。
+                    track.repair_reversed_order()
                 raw_hits = result.raw_hits
                 dropped = result.dropped
                 if hits:

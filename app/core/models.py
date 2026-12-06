@@ -125,6 +125,8 @@ class Track:
     meta_from_file: bool = False   # 歌名/歌手是否来自文件名猜测
     # 歌名和歌手对调之后才搜到对得上的结果（说明原标签很可能是反的）
     swapped_order: bool = False
+    # 已经确认过顺序反了，并且已经自动把歌名歌手对调纠正过来
+    order_fixed: bool = False
     # 搜到了结果，但没有一条时长对得上，界面上闪一闪提醒
     duration_mismatch: bool = False
     # 处理状态
@@ -243,6 +245,33 @@ class Track:
             self.match_state = MATCH_PENDING
         return changed
 
+    def repair_reversed_order(self) -> bool:
+        """歌名和歌手整个反了的话，把它们对调回来。返回是否改动了。
+
+        只认一种硬证据：联网时「把歌名歌手对调才搜到对得上的结果」
+        （swapped_order）。那是有实证的——正着搜不到、反着搜到了，
+        说明原标签就是反的。
+
+        故意不拿文件名当证据：文件名本身也可能是「歌手 - 歌名」，
+        只凭「标签和文件名互为镜像」就对调，会把本来正确的文件改坏。
+        猜错顺序的情况界面有 ⇄ 按钮，交给用户一键处理。
+
+        修好之后把 swapped_order 清掉、记到 order_fixed 上：
+        这个函数会被反复调用（每次取 meta 都调），
+        留着 swapped_order 会导致每调一次就翻一次。
+        """
+        if not self.swapped_order:
+            return False
+        title = (self.title or "").strip()
+        artist = (self.artist or "").strip()
+        if not title or not artist or title == artist:
+            return False
+        self.title, self.artist = artist, title
+        self.swapped_order = False
+        self.order_fixed = True
+        self.match_state = MATCH_PENDING
+        return True
+
     # ------------------------------------------------------------ 重复写入
     def payload_signature(self, planned_hit: Any = None) -> str:
         """要写进文件的内容指纹：歌词 + 封面 + 歌名 + 歌手。
@@ -329,6 +358,11 @@ class Track:
         if self.swapped_order:
             items.append(
                 ("warn", "这次是按「歌名/歌手对调」搜到的，说明原来的标签很可能是反的。")
+            )
+
+        if self.order_fixed:
+            items.append(
+                ("warn", "原来的标签把歌名和歌手写反了，已自动对调回来，写入时会按正确顺序写。")
             )
 
         if self.format_note:
