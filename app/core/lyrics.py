@@ -56,6 +56,15 @@ def _fraction_to_ms(frac: str) -> int:
     return int(frac)
 
 
+def _unescape_newlines(text: str) -> str:
+    """有些音源返回的是被转义过的一整行（字面量 \\n）。先还原成真正的换行，
+    否则 parse_lrc 会把整段当成一行，只剩最后一句。"""
+    text = text or ""
+    if "\\n" not in text and "\\r" not in text:
+        return text
+    return text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+
+
 def parse_lrc(text: str) -> Tuple[List[Tuple[int, str]], List[str]]:
     """解析 LRC。
 
@@ -63,7 +72,8 @@ def parse_lrc(text: str) -> Tuple[List[Tuple[int, str]], List[str]]:
     """
     entries: List[Tuple[int, str]] = []
     others: List[str] = []
-    for raw in (text or "").splitlines():
+    text = _unescape_newlines(text)
+    for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
