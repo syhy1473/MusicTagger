@@ -19,7 +19,7 @@ def _resource(*parts: str) -> Path:
 
 def self_test() -> int:
     """无界面自检：依赖、插件桥接、标签读写。"""
-    print("== 全音乐歌词封面助手 自检 ==")
+    print("== 歌曲补全 自检 ==")
     ok = True
 
     try:
@@ -125,7 +125,7 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
-    app.setApplicationName("全音乐 · 歌词封面助手")
+    app.setApplicationName("歌曲补全")
     app.setOrganizationName("FullMusicTagger")
     app.setFont(QFont("Microsoft YaHei UI", 9))
     _apply_palette(app)

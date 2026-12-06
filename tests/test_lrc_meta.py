@@ -8,6 +8,9 @@ from app.core.lyrics import parse_lrc_meta
 
 _counter = [0]
 
+# 用仓库里自带的样本，别依赖用户桌面的文件
+SAMPLE = Path(r"C:\fullmusic\.tmp\samples\02-test.flac")
+
 def make(stem, lrc=None):
     """建一份样本：文件名是 `stem`，可选同名 .lrc。"""
     _counter[0] += 1
@@ -16,7 +19,7 @@ def make(stem, lrc=None):
         shutil.rmtree(work)
     work.mkdir(parents=True)
     src = work / (stem + ".flac")
-    shutil.copy2(Path(r"C:\Users\Eliy\桌面\y】\告白 - 王欣宇.flac"), src)
+    shutil.copy2(SAMPLE, src)
     if lrc is not None:
         (work / (stem + ".lrc")).write_text(lrc, encoding="utf-8")
     t = Track(path=src)

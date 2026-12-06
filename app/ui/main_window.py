@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("全音乐 · 歌词封面助手")
+        self.setWindowTitle("歌曲补全")
         self.resize(1360, 820)
         self.setMinimumSize(1080, 620)
 
@@ -140,6 +140,8 @@ class MainWindow(QMainWindow):
         self._write_worker: Optional[WriteWorker] = None
         self._plugin_worker: Optional[PluginLoadWorker] = None
         self._loading_detail = False
+        # 没有音源时引导导入，只自动弹一次
+        self._plugin_prompted = False
 
         self.setStyleSheet(DARK_QSS)
         self._build_ui()
@@ -231,7 +233,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(6)
         scroll.setWidget(inner)
 
-        brand = QLabel("🐋 全音乐")
+        brand = QLabel("🐋 歌曲补全")
         brand.setObjectName("Brand")
         layout.addWidget(brand)
         sub = QLabel("歌词 · 封面 批量写入")
@@ -329,6 +331,7 @@ class MainWindow(QMainWindow):
         self.plugin_label.setObjectName("StatusText")
         self.plugin_label.setWordWrap(False)
         self.plugin_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.plugin_label.mousePressEvent = lambda _event: self._open_plugins()
         footer.addWidget(self.plugin_label, 1)
         link_style = "background:transparent;border:none;color:#5f7288;font-size:11px;padding:2px;"
         for text, slot in (("音源", self._open_plugins), ("关于", self._open_about)):
@@ -709,9 +712,14 @@ class MainWindow(QMainWindow):
             self.plugin_label.setToolTip(names)
             self.plugin_label.setStyleSheet("color:#57d38c; font-size:11px;")
         else:
-            self.plugin_label.setText("音源 0 个可用")
-            self.plugin_label.setToolTip("请检查插件目录，或点下面的「音源设置」")
-            self.plugin_label.setStyleSheet("color:#f0a04a; font-size:11px;")
+            self.plugin_label.setText("还没有音源 · 点这里导入" if not plugins else "音源 0 个可用")
+            self.plugin_label.setToolTip(
+                "点这里打开音源设置，用「导入音源文件」把 .plugin.js 或 zip 加进来"
+            )
+            self.plugin_label.setStyleSheet(
+                "color:#f0a04a; font-size:11px; background:transparent;"
+            )
+            self.plugin_label.setCursor(Qt.PointingHandCursor)
         self._say(f"已加载 {len(usable)} 个音源插件")
 
     def _on_plugins_failed(self, message: str) -> None:
@@ -720,7 +728,7 @@ class MainWindow(QMainWindow):
         self.plugin_label.setStyleSheet("color:#f07171; font-size:11px;")
 
     def _open_plugins(self) -> None:
-        dialog = PluginDialog(self.service, self.settings, self)
+        dialog = PluginDialog(self.settings, self.plugins, self)
         if dialog.exec():
             self.settings = load_settings()
             self._load_plugins()

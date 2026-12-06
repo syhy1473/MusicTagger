@@ -1,4 +1,9 @@
-﻿"""打包：输出到 .tmp\stage，产物再压缩成 dist 下的 zip。"""
+"""打包：输出到 .tmp\stage，产物再压缩成 dist 下的 zip。
+
+用法：
+    python scripts\build_stage.py          打包带内置音源的完整版
+    python scripts\build_stage.py --lite   打包不带音源的分离版（首次运行自行导入）
+"""
 from __future__ import annotations
 
 import shutil
@@ -8,8 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "FullMusicTagger"
-DISPLAY_NAME = "全音乐歌词封面助手"
-STAGE = ROOT / ".tmp" / "stage"
+LITE = "--lite" in sys.argv
+DISPLAY_NAME = "歌曲补全-无音源版" if LITE else "歌曲补全"
+STAGE = ROOT / ".tmp" / ("stage_lite" if LITE else "stage")
 DIST = ROOT / "dist"
 
 bridge = ROOT / "app" / "providers"
@@ -34,12 +40,25 @@ for m in ("tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
           "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtSql",
           "PySide6.QtTest", "matplotlib", "numpy", "scipy", "pandas"):
     cmd += ["--exclude-module", m]
-for entry in (
-    f"{ROOT / 'assets'}{sep}assets",
+data_entries = [
     f"{bridge / 'node_bridge.js'}{sep}app/providers",
     f"{node_modules}{sep}app/providers/node_modules",
     f"{bridge / 'package.json'}{sep}app/providers",
-):
+]
+if LITE:
+    # 分离版不带任何音源插件，只把图标塞进 assets/
+    lite_assets = ROOT / ".tmp" / "lite_assets"
+    if lite_assets.exists():
+        shutil.rmtree(lite_assets)
+    lite_assets.mkdir(parents=True)
+    for icon in ("icon.ico", "icon.png"):
+        src_icon = ROOT / "assets" / icon
+        if src_icon.is_file():
+            shutil.copy2(src_icon, lite_assets / icon)
+    data_entries.insert(0, f"{lite_assets}{sep}assets")
+else:
+    data_entries.insert(0, f"{ROOT / 'assets'}{sep}assets")
+for entry in data_entries:
     cmd += ["--add-data", entry]
 cmd.append(str(ROOT / "main.py"))
 
@@ -55,10 +74,17 @@ if final.exists():
 src.rename(final)
 exe = final / f"{APP_NAME}.exe"
 if exe.is_file():
-    exe.rename(final / f"{DISPLAY_NAME}.exe")
+    exe.rename(final / "歌曲补全.exe")
+
+# 同步到 dist（dist 里留着的是给人双击的成品目录）
+DIST.mkdir(parents=True, exist_ok=True)
+dist_dir = DIST / DISPLAY_NAME
+if dist_dir.exists():
+    shutil.rmtree(dist_dir)
+shutil.copytree(final, dist_dir)
 
 total = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
-print(f"完成：{final / (DISPLAY_NAME + '.exe')}")
+print(f"完成：{dist_dir / '歌曲补全.exe'}")
 print(f"大小：{total / 1024 / 1024:.1f} MB")
 
 zip_base = DIST / f"{DISPLAY_NAME}-v1.0"

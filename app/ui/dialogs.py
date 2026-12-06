@@ -1,6 +1,8 @@
 """对话框：音源插件管理、关于。"""
 from __future__ import annotations
 
+import shutil
+import zipfile
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -22,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.config import Settings
+from ..core.config import Settings, default_plugin_dir
 from ..core.online import PluginInfo
 
 
@@ -42,7 +44,8 @@ class PluginDialog(QDialog):
 
         hint = QLabel(
             "勾选需要启用的音源。插件文件来自 MusicFree 生态（.plugin.js），"
-            "放到插件目录后点「重新扫描」即可识别。"
+            "点「导入音源文件」可以直接选 .plugin.js 或打包好的 .zip，"
+            "软件会复制到插件目录并自动识别。"
         )
         hint.setWordWrap(True)
         hint.setObjectName("StatusText")
@@ -57,6 +60,9 @@ class PluginDialog(QDialog):
         self._refresh_dir_label()
         dir_row.addWidget(QLabel("插件目录："))
         dir_row.addWidget(self._dir_label, 1)
+        import_file = QPushButton("导入音源文件")
+        import_file.clicked.connect(self._import_file)
+        dir_row.addWidget(import_file)
         add_dir = QPushButton("添加目录")
         add_dir.setObjectName("Ghost")
         add_dir.clicked.connect(self._add_dir)
@@ -98,6 +104,81 @@ class PluginDialog(QDialog):
         dirs = self._settings.plugin_dirs or []
         self._dir_label.setText("；".join(dirs) if dirs else "（未设置）")
 
+    def _import_file(self) -> None:
+        """导入音源文件：可以选 .plugin.js，也可以直接选打包好的 .zip。"""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "选择音源文件",
+            "",
+            "音源文件 (*.plugin.js *.js *.zip);;所有文件 (*.*)",
+        )
+        if not paths:
+            return
+
+        target = default_plugin_dir()
+        copied = 0
+        extracted = 0
+        failed: List[str] = []
+
+        for raw in paths:
+            source = Path(raw)
+            if source.suffix.lower() == ".zip":
+                count, bad = self._unzip_plugins(source, target)
+                extracted += count
+                failed.extend(bad)
+                continue
+            try:
+                shutil.copy2(source, target / source.name)
+                copied += 1
+            except OSError as exc:
+                failed.append(f"{source.name}：{exc}")
+
+        total = copied + extracted
+        if total:
+            if str(target) not in self._settings.plugin_dirs:
+                self._settings.plugin_dirs.append(str(target))
+                self._refresh_dir_label()
+            self._rescan()
+
+        message = f"已导入 {total} 个音源文件。"
+        if copied:
+            message += f"\n· 复制 {copied} 个"
+        if extracted:
+            message += f"\n· 从压缩包解出 {extracted} 个"
+        if failed:
+            message += "\n\n有 {} 个没成功：\n".format(len(failed)) + "\n".join(failed[:6])
+        if total:
+            QMessageBox.information(self, "导入完成", message + f"\n\n位置：{target}")
+        else:
+            QMessageBox.warning(self, "没有导入任何文件", message)
+
+    def _unzip_plugins(self, archive: Path, target: Path) -> tuple[int, List[str]]:
+        """把 zip 里所有 .plugin.js 解到插件目录，返回 (成功数, 失败说明)。"""
+        count = 0
+        bad: List[str] = []
+        try:
+            with zipfile.ZipFile(archive) as bundle:
+                for member in bundle.infolist():
+                    if member.is_dir():
+                        continue
+                    name = Path(member.filename).name
+                    if not name.endswith(".plugin.js"):
+                        continue
+                    # 只取文件名，不保留压缩包里的目录结构，防止 ../ 穿越
+                    try:
+                        data = bundle.read(member)
+                    except (KeyError, OSError, zipfile.BadZipFile) as exc:
+                        bad.append(f"{name}：{exc}")
+                        continue
+                    try:
+                        (target / name).write_bytes(data)
+                        count += 1
+                    except OSError as exc:
+                        bad.append(f"{name}：{exc}")
+        except (zipfile.BadZipFile, OSError) as exc:
+            bad.append(f"{archive.name}：{exc}")
+        return count, bad
+
     def _add_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "选择插件目录")
         if not chosen:
@@ -112,7 +193,8 @@ class PluginDialog(QDialog):
 
         service = LyricService()
         try:
-            dirs = [Path(p) for p in self._settings.plugin_dirs if p]
+            # 目录留空时退回默认插件目录，否则导入完看不到东西
+            dirs = self._settings.plugin_path_list()
             self._plugins = service.load_plugins(dirs)
             self._populate()
         except Exception as exc:
@@ -176,7 +258,7 @@ class AboutDialog(QDialog):
         layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(9)
 
-        title = QLabel("全音乐 · 歌词封面助手")
+        title = QLabel("歌曲补全")
         title.setStyleSheet("font-size:18px; font-weight:700; color:#6fd3ff;")
         layout.addWidget(title)
 
