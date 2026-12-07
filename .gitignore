@@ -25,3 +25,6 @@ app/providers/node_modules/
 *.swp
 Thumbs.db
 desktop.ini
+build_setup/
+installer/payload.zip
+.dl/

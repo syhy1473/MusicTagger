@@ -66,7 +66,13 @@
 - 也可以点 **添加目录**，把整个放插件的文件夹加进来（会递归找 `*.plugin.js`）
 - 支持的格式就是 MusicFree 那套插件（`search` + `getLyric` 接口）
 
-导进来的文件会被复制到 `%APPDATA%\FullMusicTagger\plugins`。装好之后在列表里
+导进来的文件会被复制到这个软件自己的插件目录：
+
+- 带内置音源的完整版：`%APPDATA%\FullMusicTagger\plugins`
+- 无音源版：`%APPDATA%\FullMusicTagger-Lite\plugins`
+
+两个版本各用各的设置和插件，互不干扰 —— 所以哪怕你之前装过带音源的版本，
+无音源版打开时也确实是空的，不会莫名其妙冒出一堆音源来。装好之后在列表里
 勾选启用的音源，点「重新扫描」就能用。
 
 > 在线歌词功能需要本机已安装 **Node.js**（≥ 18）。没有 Node.js 时，

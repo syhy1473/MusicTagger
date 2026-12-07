@@ -10,6 +10,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+def _data_dir_name() -> str:
+    """按发行版区分数据目录。
+
+    无音源版必须和内置音源的版本隔开，否则用户之前装过的插件会被无音源版
+    读到，看上去就像「这一版还带着音源」。判定方式：exe 旁边如果有
+    `lite.marker`，或者可执行文件所在目录名带「无音源」，就用
+    `FullMusicTagger-Lite`。
+    """
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+    except (OSError, RuntimeError):
+        return "FullMusicTagger"
+    if (exe_dir / "lite.marker").is_file():
+        return "FullMusicTagger-Lite"
+    if "无音源" in exe_dir.name:
+        return "FullMusicTagger-Lite"
+    return "FullMusicTagger"
+
+
 def app_data_dir() -> Path:
     """返回应用数据目录。
 
@@ -22,7 +41,7 @@ def app_data_dir() -> Path:
         return path
     base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
     if base:
-        path = Path(base) / "FullMusicTagger"
+        path = Path(base) / _data_dir_name()
     else:
         path = Path.home() / ".fullmusic"
     path.mkdir(parents=True, exist_ok=True)

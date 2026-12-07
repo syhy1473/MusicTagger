@@ -481,12 +481,23 @@ class Installer(tk.Tk):
         lines.append("点「音源」→「导入音源文件」，选 .plugin.js 或 zip 即可。")
         self.done_text.config(text="\n".join(lines))
         self.btn_next.config(text="完成")
+        # 装完别让窗口一直杵在那儿：勾了「立即运行」就快点让开，否则停留几秒
+        run_now = bool(self.run_var.get())
+        self.after(1500 if run_now else 5000, self._auto_close)
 
-        if self.run_var.get():
+        if run_now:
             try:
                 subprocess.Popen([str(target / EXE_NAME)], cwd=str(target),
                                  creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
             except OSError:
+                pass
+
+    def _auto_close(self) -> None:
+        """完成页停留几秒后自动退出（用户已经手动关掉的话这里什么都不做）。"""
+        if self._done and self.winfo_exists():
+            try:
+                self.destroy()
+            except tk.TclError:
                 pass
 
 

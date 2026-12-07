@@ -76,6 +76,11 @@ exe = final / f"{APP_NAME}.exe"
 if exe.is_file():
     exe.rename(final / "歌曲补全.exe")
 
+if LITE:
+    # 标记文件：程序靠它把数据目录换成 FullMusicTagger-Lite，
+    # 免得读到用户机器上先前装过的插件，看上去像「这一版还带音源」。
+    (final / "lite.marker").write_text("lite\n", encoding="utf-8")
+
 # 同步到 dist（dist 里留着的是给人双击的成品目录）
 DIST.mkdir(parents=True, exist_ok=True)
 dist_dir = DIST / DISPLAY_NAME
