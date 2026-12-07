@@ -1,8 +1,18 @@
-# 歌曲补全
+# 歌曲补全 (MusicTagger)
 
 给本地音乐文件批量补上 **歌词** 与 **封面** 的 Windows 桌面应用。
 
 支持 **MP3 / FLAC / M4A**，一次处理整个音乐文件夹。
+
+- 三种歌词来源：在线搜（MusicFree 插件）、同名 `.lrc`、手动粘贴
+- 封面来源：选中结果里的封面图、同目录 `cover.jpg`/`folder.jpg`、自己挑一张
+- 匹配时自动把歌名/歌手对调再搜一遍，标签写反的也能纠正
+- 按歌曲时长过滤候选，不会把 4 分钟的歌配上 20 秒的试听片段
+- 批量扫描、悬停看候选、点一条即写入；写入前可先复制到输出目录，源文件一个字节不动
+- 同一首同样的内容不会重复写，避免反复改坏文件
+
+> 本仓库**只含源码**，不含任何第三方音源插件。安装包见
+> [Releases](https://github.com/syhy1473/MusicTagger/releases)。
 
 ---
 
@@ -58,6 +68,32 @@
 | `·` 灰色 | 搜不到相近结果 |
 
 已匹配、已选择、已写入的行会**描一圈白边**，一眼看出进度。
+
+## 从源码跑起来
+
+需要 Python 3.10+ 和 Node.js 18+（Node 只在用在线歌词时才需要）。
+
+```bat
+pip install mutagen PySide6
+cd app\providers
+npm install
+cd ..\..
+python main.py
+```
+
+打包：
+
+```bat
+python scripts\build_stage.py         :: 完整版（带上本地 assets/plugins 里的插件）
+python scripts\build_stage.py --lite  :: 无音源版
+python scripts\make_payload.py
+python scripts\build_setup.py         :: 生成安装包
+```
+
+`assets/plugins/` 是第三方音源插件放的位置，**不随仓库分发**，自己下载
+`.plugin.js` 放进去即可（打包完整版时会一起打进去）。
+
+---
 
 ## 导入音源
 
