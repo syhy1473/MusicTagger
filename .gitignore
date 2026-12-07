@@ -2,10 +2,6 @@
 dist/
 build/
 *.spec
-Player/dist/
-Player/build/
-Player/__pycache__/
-*.spec
 .tmp/
 .dl/
 
