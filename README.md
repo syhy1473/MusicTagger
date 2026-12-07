@@ -12,7 +12,7 @@
 - 同一首同样的内容不会重复写，避免反复改坏文件
 
 > 本仓库**只含源码**，不含任何第三方音源插件。安装包见
-> [Releases](https://github.com/syhy1473/-MusicTagger/releases)。
+> [Releases](https://github.com/syhy1473/MusicTagger/releases)。
 
 ---
 

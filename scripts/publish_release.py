@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 OWNER = "syhy1473"
-REPO = "-MusicTagger"
+REPO = "MusicTagger"
 TAG = "v1.0"
 NAME = "歌曲补全 v1.0"
 NOTES = DIST / "RELEASE_NOTES_v1.0.md"
