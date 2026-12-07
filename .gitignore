@@ -1,9 +1,11 @@
 # 构建产物与临时文件
 dist/
 build/
+build_setup/
 *.spec
 .tmp/
 .dl/
+installer/payload.zip
 
 # Python
 __pycache__/
@@ -15,12 +17,13 @@ venv/
 # 插件依赖（体积大，用 npm install 恢复）
 app/providers/node_modules/
 
+# 第三方音源插件：版权归各自作者，不随源码分发
+# 本地放进这个目录仍会被打包进「完整版」，但不会进 Git
+assets/plugins/
+
 # 编辑器
 .vscode/
 .idea/
 *.swp
 Thumbs.db
 desktop.ini
-build_setup/
-installer/payload.zip
-.dl/

@@ -8,6 +8,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 # 测试用独立的配置目录，别污染真实用户的 %APPDATA%\FullMusicTagger
 os.environ["FULLMUSIC_DATA_DIR"] = str(ROOT / ".tmp" / "session_data")
@@ -19,7 +20,7 @@ from app.core.models import MATCH_AUTO, MATCH_DONE, Track  # noqa: E402
 from app.core.online import SongHit  # noqa: E402
 
 WORK = ROOT / ".tmp" / "session_test"
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 
 
 def reset() -> None:

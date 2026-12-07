@@ -10,6 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 os.environ["FULLMUSIC_DATA_DIR"] = str(ROOT / ".tmp" / "repeat_ui_data")
 
@@ -44,7 +45,7 @@ def main() -> int:
     if WORK.exists():
         shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True, exist_ok=True)
-    src = ROOT / ".tmp" / "samples" / "01-test.mp3"
+    src = SAMPLES_DIR / "01-test.mp3"
     path = WORK / "01-test.mp3"
     shutil.copy2(src, path)
 

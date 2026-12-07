@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from app.core.batch import (  # noqa: E402
@@ -25,7 +26,7 @@ from app.core.online import (  # noqa: E402
 )
 
 WORK = ROOT / ".tmp" / "out_test"
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 
 
 def _fresh(path: Path) -> None:

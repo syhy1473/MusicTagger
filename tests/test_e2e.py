@@ -6,13 +6,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from app.core.batch import apply_pending, scan_folder, load_tracks  # noqa: E402
 from app.core.online import LyricService  # noqa: E402
 from app.core.tagger import extract_cover_bytes, read_snapshot  # noqa: E402
 
-SRC = ROOT / ".tmp" / "samples"
+SRC = SAMPLES_DIR
 WORK = ROOT / ".tmp" / "e2e"
 PLUGINS = ROOT / ".tmp" / "plugins" / "ext"
 

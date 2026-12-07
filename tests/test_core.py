@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from app.core.lyrics import (  # noqa: E402
@@ -22,7 +23,7 @@ from app.core.tagger import (  # noqa: E402
     write_tags,
 )
 
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 WORK = ROOT / ".tmp" / "core_test"
 
 SAMPLE_LRC = """[ti:测试]

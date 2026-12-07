@@ -7,13 +7,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from app.core.batch import apply_pending, refresh_tag_state  # noqa: E402
 from app.core.models import Track  # noqa: E402
 from app.core.tagger import read_snapshot, write_tags  # noqa: E402
 
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 WORK = ROOT / ".tmp" / "repeat_test"
 
 LYRIC = "[00:01.00]第一行\n[00:03.00]第二行"

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from app.core.batch import apply_pending, chosen_meta, rename_to_title, safe_name, sync_after_rename
@@ -23,7 +24,7 @@ def fresh() -> None:
 
 
 def sample(name: str) -> Path:
-    src = ROOT / ".tmp" / "samples" / name
+    src = SAMPLES_DIR / name
     dst = WORK / name
     shutil.copy2(src, dst)
     return dst

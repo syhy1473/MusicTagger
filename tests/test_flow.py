@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
@@ -21,7 +22,7 @@ from app.core.online import LyricService, duration_reject  # noqa: E402
 from app.core.tagger import read_snapshot  # noqa: E402
 from app.core.workers import ApplyHitWorker, BatchMatchWorker  # noqa: E402
 
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 WORK = ROOT / ".tmp" / "flowbox"
 
 

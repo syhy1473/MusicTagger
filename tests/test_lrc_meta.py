@@ -1,4 +1,5 @@
-﻿from pathlib import Path
+from pathlib import Path
+
 import shutil, os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from app.core.models import Track
@@ -6,15 +7,19 @@ from app.core.batch import attach_local_lyrics, resolve_meta, apply_pending
 from app.core.tagger import read_snapshot
 from app.core.lyrics import parse_lrc_meta
 
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
+
 _counter = [0]
 
 # 用仓库里自带的样本，别依赖用户桌面的文件
-SAMPLE = Path(r"C:\fullmusic\.tmp\samples\02-test.flac")
+SAMPLE = SAMPLES_DIR / "02-test.flac"
+
 
 def make(stem, lrc=None):
     """建一份样本：文件名是 `stem`，可选同名 .lrc。"""
     _counter[0] += 1
-    work = Path(r"C:\fullmusic\.tmp\lrc_test") / f"case{_counter[0]}"
+    work = ROOT / ".tmp" / "lrc_test" / f"case{_counter[0]}"
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)

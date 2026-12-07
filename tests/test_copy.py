@@ -9,6 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLES_DIR = ROOT / "tests" / "samples"   # 随仓库一起分发的测试样本
 sys.path.insert(0, str(ROOT))
 os.environ["FULLMUSIC_DATA_DIR"] = str(ROOT / ".tmp" / "copy_data")
 
@@ -19,7 +20,7 @@ from app.core.config import save_settings  # noqa: E402
 from app.core.tagger import write_tags  # noqa: E402
 
 WORK = ROOT / ".tmp" / "copy_test"
-SAMPLES = ROOT / ".tmp" / "samples"
+SAMPLES = SAMPLES_DIR
 
 
 def wait_scan(app, win, rounds: int = 400) -> None:
